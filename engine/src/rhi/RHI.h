@@ -1,0 +1,147 @@
+#pragma once
+
+// Rendering Hardware Interface: the only GPU API the rest of the engine sees.
+// Backends: Metal (now). Planned: Vulkan for graphics on Windows/Linux, with CUDA for
+// compute sharing memory through Vulkan external-memory interop.
+//
+// Shaders are referenced by entry-point name; each backend loads its own compiled library
+// (Metal: .metallib; Vulkan: SPIR-V) built from the same shader sources.
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+
+namespace sc::rhi {
+
+enum class Backend { Metal, Vulkan };
+
+enum class PixelFormat { Undefined, R8Unorm, BGRA8Unorm, BGRA8Unorm_sRGB, RGBA16Float };
+
+enum class MemoryUsage {
+    CpuToGpu,  // CPU-writable, GPU-readable (uniforms, streaming uploads)
+    GpuOnly,   // device-local; initial data is uploaded once
+};
+
+namespace TextureUsage {
+constexpr uint32_t ShaderRead = 1u << 0;
+constexpr uint32_t RenderTarget = 1u << 1;
+constexpr uint32_t ShaderWrite = 1u << 2;
+}  // namespace TextureUsage
+
+enum class PrimitiveTopology { Point, Line, LineStrip, Triangle, TriangleStrip };
+enum class BlendMode { Opaque, Additive, Alpha, PremultipliedAlpha };
+enum class LoadOp { Load, Clear, DontCare };
+enum class ShaderStage { Vertex, Fragment };
+
+struct BufferDesc {
+    size_t size = 0;
+    MemoryUsage memory = MemoryUsage::GpuOnly;
+    const void* initialData = nullptr;
+    std::string debugName;
+};
+
+class Buffer {
+public:
+    virtual ~Buffer() = default;
+    virtual size_t size() const = 0;
+    virtual void* mapped() = 0;  // nullptr for GpuOnly buffers
+};
+
+struct TextureDesc {
+    uint32_t width = 0, height = 0;
+    PixelFormat format = PixelFormat::Undefined;
+    uint32_t usage = TextureUsage::ShaderRead;
+    std::string debugName;
+};
+
+class Texture {
+public:
+    virtual ~Texture() = default;
+    virtual uint32_t width() const = 0;
+    virtual uint32_t height() const = 0;
+    virtual PixelFormat format() const = 0;
+};
+
+struct RenderPipelineDesc {
+    std::string vertexEntry, fragmentEntry;
+    PixelFormat colorFormat = PixelFormat::Undefined;
+    BlendMode blend = BlendMode::Opaque;
+    PrimitiveTopology topology = PrimitiveTopology::Triangle;
+    std::string debugName;
+};
+
+class RenderPipeline {
+public:
+    virtual ~RenderPipeline() = default;
+};
+
+struct SwapchainDesc {
+    void* nativeSurface = nullptr;  // macOS: CAMetalLayer*
+    uint32_t width = 0, height = 0;
+    PixelFormat format = PixelFormat::BGRA8Unorm_sRGB;
+    bool vsync = true;
+};
+
+class Swapchain {
+public:
+    virtual ~Swapchain() = default;
+    virtual Texture* acquireNextImage() = 0;  // may return nullptr (skip the frame)
+    virtual void resize(uint32_t width, uint32_t height) = 0;
+    virtual uint32_t width() const = 0;
+    virtual uint32_t height() const = 0;
+    virtual PixelFormat format() const = 0;
+};
+
+struct ClearColor { float r = 0, g = 0, b = 0, a = 1; };
+
+struct RenderPassDesc {
+    Texture* colorTarget = nullptr;
+    LoadOp load = LoadOp::Clear;
+    ClearColor clear;
+};
+
+class CommandList {
+public:
+    virtual ~CommandList() = default;
+    virtual void beginRenderPass(const RenderPassDesc& desc) = 0;
+    virtual void endRenderPass() = 0;
+    virtual void setViewport(float x, float y, float width, float height) = 0;
+    virtual void setPipeline(RenderPipeline* pipeline) = 0;
+    virtual void setBuffer(ShaderStage stage, uint32_t slot, Buffer* buffer, size_t offset = 0) = 0;
+    virtual void setBytes(ShaderStage stage, uint32_t slot, const void* data, size_t size) = 0;  // <= 4 KB
+    virtual void setTexture(ShaderStage stage, uint32_t slot, Texture* texture) = 0;
+    virtual void draw(PrimitiveTopology topology, uint32_t vertexCount, uint32_t firstVertex = 0,
+                      uint32_t instanceCount = 1) = 0;
+    virtual void present(Swapchain* swapchain) = 0;  // present the image last acquired from it
+    virtual void commit() = 0;
+    virtual void waitUntilCompleted() = 0;
+};
+
+class Device {
+public:
+    virtual ~Device() = default;
+    virtual Backend backend() const = 0;
+    virtual std::string name() const = 0;
+
+    // Throws std::runtime_error on failure.
+    virtual void loadShaderLibrary(const std::string& path) = 0;
+    virtual std::unique_ptr<Buffer> createBuffer(const BufferDesc& desc) = 0;
+    virtual std::unique_ptr<Texture> createTexture(const TextureDesc& desc) = 0;
+    virtual std::unique_ptr<RenderPipeline> createRenderPipeline(const RenderPipelineDesc& desc) = 0;
+    virtual std::unique_ptr<Swapchain> createSwapchain(const SwapchainDesc& desc) = 0;
+
+    // Blocks until a frame slot is free (bounded frames in flight), then opens a command list.
+    virtual std::unique_ptr<CommandList> beginCommandList() = 0;
+    virtual void waitIdle() = 0;
+
+    // Synchronous CPU -> GPU copy of a whole texture (font atlases, lookup tables).
+    virtual void uploadTexture(Texture* texture, const void* src, size_t bytesPerRow) = 0;
+
+    // Synchronous GPU -> CPU copy of a whole texture (screenshots, tests).
+    virtual void readTexture(Texture* texture, void* dst, size_t bytesPerRow) = 0;
+};
+
+std::unique_ptr<Device> createDevice(Backend backend);
+
+}  // namespace sc::rhi

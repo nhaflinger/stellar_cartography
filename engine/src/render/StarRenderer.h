@@ -1,0 +1,57 @@
+#pragma once
+
+#include <array>
+#include <memory>
+
+#include "data/StarCatalog.h"
+#include "render/Bloom.h"
+#include "render/ResolvedStars.h"
+#include "render/View.h"
+#include "rhi/RHI.h"
+
+namespace sc {
+
+struct StarRenderSettings {
+    float magReference = 6.5f;  // apparent magnitude drawn at unit flux (naked-eye limit)
+    float exposure = 1.0f;      // star flux multiplier
+    float saturation = 1.8f;    // 1 = physical blackbody hue; >1 exaggerates
+    float pointSizeMin = 2.5f;  // points (scaled by pixelScale)
+    float pointSizeMax = 40.0f; // points
+    float fluxCutoff = 1.5e-3f;
+    float displayExposure = 1.0f;  // tone-mapping exposure
+
+    bool bloom = true;
+    float bloomStrength = 0.01f;   // fraction of the blurred image added back; keep subtle
+};
+
+// Draws a star catalog into an HDR target with additive point sprites, then tone-maps to output.
+class StarRenderer {
+public:
+    StarRenderer(rhi::Device& device, rhi::PixelFormat outputFormat);
+
+    void setCatalog(const data::StarCatalog& catalog);
+    uint32_t starCount() const { return starCount_; }
+
+    // magReferenceOffset is added to settings.magReference (used for zoom-dependent auto gain).
+    // resolved: stars currently drawn as disks (may be null). timeSeconds animates surfaces.
+    void render(rhi::CommandList& cmd, const View& view, rhi::Texture* output, float magReferenceOffset = 0.0f,
+                const ResolvedStars* resolved = nullptr, float timeSeconds = 0.0f);
+
+    StarRenderSettings settings;
+
+private:
+    void ensureHdrTarget(uint32_t width, uint32_t height);
+
+    rhi::Device& device_;
+    std::unique_ptr<rhi::RenderPipeline> starPipeline_;
+    std::unique_ptr<rhi::RenderPipeline> tonemapPipeline_;
+    std::unique_ptr<rhi::RenderPipeline> surfacePipeline_;
+    std::array<std::unique_ptr<rhi::Buffer>, 3> surfaceRing_;
+    size_t surfaceRingIndex_ = 0;
+    Bloom bloom_;
+    std::unique_ptr<rhi::Buffer> stars_;
+    std::unique_ptr<rhi::Texture> hdr_;
+    uint32_t starCount_ = 0;
+};
+
+}  // namespace sc

@@ -1,0 +1,88 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "text/FontAtlas.h"
+
+namespace sc::platform {
+
+// Key codes: printable ASCII keys use their lowercase character; specials below.
+namespace Key {
+constexpr int Escape = 27;
+constexpr int Space = 32;
+constexpr int Left = 128;
+constexpr int Right = 129;
+constexpr int Up = 130;
+constexpr int Down = 131;
+}  // namespace Key
+
+struct InputState {
+    float mouseDX = 0, mouseDY = 0;  // drag deltas in points (DY positive = down)
+    float scrollY = 0;               // wheel / two-finger scroll
+    float pinch = 0;                 // trackpad magnification delta
+    bool leftDown = false, rightDown = false, shift = false;
+    // Left click (press and release without dragging), position in points from the top-left.
+    bool clicked = false, doubleClicked = false;
+    float clickX = 0, clickY = 0;
+    float dragSincePress = 0;        // points moved while the left button is down
+    std::array<bool, 256> down{};     // held
+    std::array<bool, 256> pressed{};  // went down this frame
+
+    void beginFrame() {
+        mouseDX = mouseDY = scrollY = pinch = 0;
+        clicked = doubleClicked = false;
+        pressed.fill(false);
+    }
+};
+
+struct WindowDesc {
+    uint32_t width = 1600, height = 900;  // in points
+    std::string title = "Stellar Cartography";
+    bool fullscreen = false;
+};
+
+class Window {
+public:
+    virtual ~Window() = default;
+    static std::unique_ptr<Window> create(const WindowDesc& desc);
+
+    virtual void pollEvents() = 0;  // resets per-frame input, then processes OS events
+    virtual bool shouldClose() const = 0;
+    virtual void* nativeSurface() = 0;  // macOS: CAMetalLayer*
+    virtual uint32_t pixelWidth() const = 0;
+    virtual uint32_t pixelHeight() const = 0;
+    virtual float contentScale() const = 0;  // pixels per point
+    virtual void setTitle(const std::string& title) = 0;
+    virtual void toggleFullscreen() = 0;
+    virtual bool isFullscreen() const = 0;
+    // Display refresh interval in seconds for the screen the window is on (0 if unknown).
+    virtual double refreshInterval() const = 0;
+    virtual const InputState& input() const = 0;
+};
+
+std::string executableDirectory();
+
+// Rasterise the given code points (plus printable ASCII) into a glyph atlas.
+// family: font family/PostScript name; empty = the system UI font. Missing glyphs are skipped.
+FontAtlas rasterizeFont(const std::string& family, float pixelSize, const std::vector<uint32_t>& codepoints);
+
+// Write 8-bit BGRA pixels as a PNG. Returns false on failure.
+bool writePNG(const std::string& path, uint32_t width, uint32_t height, const uint8_t* bgra, size_t bytesPerRow);
+
+// Scope for OS-managed temporaries (Objective-C autorelease pool on macOS; no-op elsewhere).
+class FrameScope {
+public:
+    FrameScope();
+    ~FrameScope();
+    FrameScope(const FrameScope&) = delete;
+    FrameScope& operator=(const FrameScope&) = delete;
+
+private:
+    void* token_;
+};
+
+}  // namespace sc::platform

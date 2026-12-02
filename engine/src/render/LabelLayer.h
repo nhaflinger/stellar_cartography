@@ -1,0 +1,48 @@
+#pragma once
+
+#include <vector>
+
+#include "data/Labels.h"
+#include "data/StarCatalog.h"
+#include "render/LabelMode.h"
+#include "render/StarRenderer.h"
+#include "render/TextRenderer.h"
+#include "render/View.h"
+
+namespace sc {
+
+// Chooses which star labels to show each frame and queues them on a TextRenderer.
+// Candidates are ranked by apparent brightness from the camera (proper names favoured) and
+// placed greedily, skipping any label that would overlap one already placed.
+class LabelLayer {
+public:
+    LabelLayer(const data::StarCatalog& catalog, std::vector<data::StarLabel> labels);
+
+    void layout(const View& view, const StarRenderSettings& stars, float magReferenceOffset, TextRenderer& text);
+
+    // Every code point the labels use, for building the font atlas.
+    std::vector<uint32_t> codepoints() const;
+    size_t labelCount() const { return labels_.size(); }
+    // Star record indices labelled in the last layout() call.
+    const std::vector<uint32_t>& placedStars() const { return placed_; }
+
+    LabelMode mode = LabelMode::Names;
+    int maxLabels = 45;
+    float minFlux = 0.12f;  // labels appear once a star is this bright on screen
+    std::vector<ScreenRect> blocked;  // screen areas labels must avoid (HUD panels)
+    const class ResolvedStars* resolved = nullptr;  // to place labels beside resolved disks
+
+private:
+    struct Candidate {
+        const data::StarLabel* label;
+        const std::string* text;
+        float sx, sy, flux, priority, starRadius;
+    };
+
+    const data::StarCatalog& catalog_;
+    std::vector<data::StarLabel> labels_;
+    std::vector<Candidate> scratch_;
+    std::vector<uint32_t> placed_;
+};
+
+}  // namespace sc
