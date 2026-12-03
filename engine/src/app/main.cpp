@@ -234,6 +234,10 @@ int run(const Options& opt) {
                                               .vsync = opt.vsync});
 
     StarRenderer renderer(*device, outputFormat);
+    // SC_BLOOM="strength,falloff,threshold" overrides the glow for tuning.
+    if (const char* b = std::getenv("SC_BLOOM"))
+        std::sscanf(b, "%f,%f,%f", &renderer.settings.bloomStrength, &renderer.settings.bloomFalloff,
+                    &renderer.settings.bloomThreshold);
     renderer.setCatalog(catalog);
 
     std::vector<data::StarLabel> labels;
@@ -494,9 +498,8 @@ int run(const Options& opt) {
         View view = camera.makeView(w, h, window->contentScale());
         float gain = autoGain(camera.exposureDistance(), autoGainOn);
         resolved.update(view, catalog, renderer.settings.saturation,
-                        SpriteModel{renderer.settings.magReference + gain, renderer.settings.exposure,
-                                    renderer.settings.pointSizeMin * view.pixelScale,
-                                    renderer.settings.pointSizeMax * view.pixelScale});
+                        StarLightModel{renderer.settings.magReference + gain, renderer.settings.exposure,
+                                       renderer.settings.pointSizeMin * view.pixelScale});
         lastView = view;
         lastGain = gain;
         if (frameLog && selected != kNoStar) {

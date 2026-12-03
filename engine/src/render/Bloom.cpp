@@ -44,7 +44,8 @@ void Bloom::apply(rhi::CommandList& cmd, rhi::Texture* hdr) {
 
     auto pass = [&](rhi::RenderPipeline* pipe, rhi::Texture* src, rhi::Texture* dst, rhi::LoadOp load) {
         BloomUniforms u{1.0f / float(src->width()), 1.0f / float(src->height()), float(dst->width()),
-                        float(dst->height()), radius, src == hdr ? maxLuminance : 0.0f, 0, 0};
+                        float(dst->height()), radius, src == hdr ? maxLuminance : 0.0f, falloff,
+                        src == hdr ? threshold : 0.0f};
         cmd.beginRenderPass({.colorTarget = dst, .load = load});
         cmd.setPipeline(pipe);
         cmd.setTexture(rhi::ShaderStage::Fragment, 0, src);

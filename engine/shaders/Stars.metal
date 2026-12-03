@@ -43,19 +43,12 @@ vertex StarVertexOut starVertex(uint vid [[vertex_id]],
         return o;
     }
 
-    // Faint stars: fixed minimum footprint, intensity tracks flux.
-    // Bright stars: footprint grows slowly, total energy (size^2 * intensity) still tracks flux.
-    // Past pointSizeMax, very slow further growth (see SC_STAR_SIZE_GROWTH); mirrored in
-    // Photometry.h starPointSize.
-    float size = max(u.pointSizeMin * pow(flux, 0.25), u.pointSizeMin);
-    if (size > u.pointSizeMax) {
-        float capFlux = pow(u.pointSizeMax / u.pointSizeMin, 4.0);
-        size = min(u.pointSizeMax * pow(flux / capFlux, SC_STAR_SIZE_GROWTH), u.pointSizeMax * SC_STAR_SIZE_CEIL);
-    }
-    float k = u.pointSizeMin / size;
-    // Cap the peak so the brightest stars keep a soft profile instead of a flat white disk; beyond
-    // this they only grow in size, slowly (and close up they hand over to ResolvedStars).
-    float intensity = min(flux * k * k, SC_STAR_PEAK);
+    // Every star is the same small point; only its light differs. A bright star looks bigger
+    // because the bloom pass spreads its light (a lens-like glow), not because its point grows.
+    // Light is linear in flux, compressed logarithmically past SC_STAR_KNEE (mirrors starLight in
+    // Photometry.h).
+    float size = u.pointSizeMin;
+    float intensity = flux <= SC_STAR_KNEE ? flux : SC_STAR_KNEE * (1.0 + log(flux / SC_STAR_KNEE));
 
     float3 c = srgbToLinear(float3(s.rgbFlags.rgb) / 255.0);
     float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
@@ -64,7 +57,7 @@ vertex StarVertexOut starVertex(uint vid [[vertex_id]],
 
     o.position = u.viewProj * float4(rel, 1.0);
     o.pointSize = size;
-    o.color = half3(c * intensity * keep);  // keep: fade-out while a resolved disk takes over
+    o.color = half3(min(c * intensity * keep, 60000.0));  // keep: cross-fade to a resolved disk
     return o;
 }
 
@@ -72,8 +65,7 @@ fragment half4 starFragment(StarVertexOut in [[stage_in]], float2 pc [[point_coo
     float2 p = pc * 2.0 - 1.0;
     float r2 = dot(p, p);
     if (r2 > 1.0) discard_fragment();
-    // Gaussian core plus a faint halo; the wide glow comes from the bloom pass.
-    float a = exp(-r2 * 6.0) + 0.015 * exp(-r2 * 1.5) * (1.0 - r2);
-    a *= 1.0 - smoothstep(0.7, 1.0, r2);  // no visible edge at the sprite boundary
+    // A tight Gaussian, a pixel or two across: the star's own image. All glow comes from bloom.
+    float a = exp(-r2 * 6.0) * (1.0 - smoothstep(0.7, 1.0, r2));
     return half4(in.color * half(a), 0.0h);
 }

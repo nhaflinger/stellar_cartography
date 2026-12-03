@@ -16,7 +16,7 @@ float srgbToLinear(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 
 
 }  // namespace
 
-void ResolvedStars::update(const View& view, const data::StarCatalog& cat, float saturation, const SpriteModel& sprites) {
+void ResolvedStars::update(const View& view, const data::StarCatalog& cat, float saturation, const StarLightModel& lights) {
     entries_.clear();
     instances_.clear();
     suppress_ = {};
@@ -43,27 +43,21 @@ void ResolvedStars::update(const View& view, const data::StarCatalog& cat, float
     for (const Entry& e : entries_) {
         const auto& s = cat.stars[e.index];
         DVec3 rel = DVec3(double(s.x), double(s.y), double(s.z)) - view.eye;
-        float fade = smoothstep(settings.minDiskPixels, settings.diskFadeInPixels, e.diskPixels);
-        // Hand-over from point to disk.
+        // Hand-over from point to disk, conserving light.
         //
-        // A saturated sprite (peak P, Gaussian exp(-6 r^2) over radius R) shows white out to where
-        // P*keep*exp(-6 r^2) ~ W (W ~ 2.3 is white after tone mapping): r = R sqrt(ln(P keep / W) / 6),
-        // so at full strength its white core has radius coreR. The star's visible size is the larger
-        // of that core and the disk, and must only grow as the camera approaches (and only shrink as
-        // it recedes). So the sprite stays at full strength until the disk has grown to the core's
-        // size, then fades while the disk grows to twice that: fading keep geometrically from 1 to
-        // W/P shrinks the core as sqrt(1 - handoff), always inside the growing disk. (Starting the
-        // fade earlier, while the disk was still small, made the star shrink and then grow again
-        // on the way in, and swell when backing away.) Until then the disk is drawn under the
-        // sprite, at least as bright as the glow around it, so it does not show.
-        const float spriteR = std::max(sprites.radiusPx(s.absMag, float(e.distancePc)), settings.minDiskPixels * 4.0f);
-        const float white = 2.3f, lnRatio = std::log(SC_STAR_PEAK / white);
-        const float coreR = spriteR * std::sqrt(lnRatio / 6.0f);
-        float handoff = smoothstep(std::log(coreR), std::log(2.0f * coreR), std::log(e.diskPixels));
-        float keep = std::exp(-lnRatio * handoff) * (1.0f - smoothstep(0.8f, 1.0f, handoff));
-        // Sprite brightness just outside the disk edge: the disk must be at least that bright.
-        float r = e.diskPixels / spriteR;
-        float glowAtEdge = SC_STAR_PEAK * keep * std::exp(-6.0f * r * r);
+        // Far away a star is a point a pixel or two across carrying its light (StarLightModel),
+        // and its glow comes from the bloom pass, which only sees light. So as long as the disk
+        // carries the same total light as the point, the star (and its glow) looks the same
+        // whichever is drawn: the two are cross-faded while the disk's radius grows from 1.5 to 3 pixels,
+        // about the point's own size. The disk's radiance is that light spread over its area
+        // (limb-darkened mean ~0.8 of the centre): very bright while small, it falls as the disk
+        // grows, holding the total light (and the glow) steady, until it reaches the display
+        // radiance surfaceRadiance; from there the disk shows its shading and its light grows
+        // with its area. So the star's light, and its glow, only ever grow on the way in.
+        float fade = smoothstep(settings.minDiskPixels, settings.diskFadeInPixels, e.diskPixels);
+        float keep = 1.0f - fade;
+        const float light = lights.energy(s.absMag, float(e.distancePc));
+        const float radiance = std::max(settings.surfaceRadiance, light / (0.8f * 3.14159265f * e.diskPixels * e.diskPixels));
 
         float c[3] = {srgbToLinear(s.r / 255.0f), srgbToLinear(s.g / 255.0f), srgbToLinear(s.b / 255.0f)};
         float luma = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
@@ -80,9 +74,7 @@ void ResolvedStars::update(const View& view, const data::StarCatalog& cat, float
         inst.colorG = c[1];
         inst.colorB = c[2];
         inst.fade = fade;
-        // Darkest limb is ~0.22 of the centre: stay above the surrounding glow everywhere, so the
-        // disk never shows as a dark spot; its shading emerges as the glow around it fades.
-        inst.surfaceRadiance = settings.surfaceRadiance + glowAtEdge / 0.22f;
+        inst.surfaceRadiance = radiance;
         inst.coronaStrength = settings.coronaStrength;
         inst.seed = float(e.index % 997) * 0.731f;
         instances_.push_back(inst);

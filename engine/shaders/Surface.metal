@@ -114,5 +114,7 @@ fragment half4 surfaceFragment(SurfaceOut in [[stage_in]], constant SurfaceUnifo
         float k = in.corona * exp(-(x - 1.0) * 2.5) / (x * x) * (1.0 - smoothstep(3.0, 4.0, x));
         rgb += in.color * in.radiance * k * (1.0 - cov);
     }
-    return half4(half3(min(rgb, 60000.0)), half(cov));
+    // Opaque only once the star's point has faded out: during the cross-fade the disk must not
+    // hide the point beneath it, or the two would carry less light than either alone.
+    return half4(half3(min(rgb, 60000.0)), half(cov * smoothstep(0.9, 1.0, in.fade)));
 }

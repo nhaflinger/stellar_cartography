@@ -108,6 +108,8 @@ void StarRenderer::render(rhi::CommandList& cmd, const View& view, rhi::Texture*
     }
     cmd.endRenderPass();
 
+    bloom_.falloff = settings.bloomFalloff;
+    bloom_.threshold = settings.bloomThreshold;
     if (settings.bloom) bloom_.apply(cmd, hdr_.get());
 
     rhi::Texture* bloomTex = bloom_.result() ? bloom_.result() : hdr_.get();
