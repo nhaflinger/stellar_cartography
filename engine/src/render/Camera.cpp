@@ -21,6 +21,7 @@ DVec3 direction(double yaw, double pitch) {
 }
 }  // namespace
 
+// Fly-to timeline and tuning. The whole design is described at the top of FlightPath.h.
 constexpr double kPlotSeconds = 2.5;   // route draws itself, the opening turn first
 constexpr double kPauseSeconds = 1.0;  // then holds before departure
 constexpr double kTurnRadius = 2.0 / 206264.8;  // opening turn: 2 AU, in parsecs
@@ -33,8 +34,8 @@ static DVec3 slerp(const DVec3& a, const DVec3& b, double t) {
     return a * (std::sin((1.0 - t) * angle) / s) + b * (std::sin(t * angle) / s);
 }
 
-void OrbitCamera::flyTo(const DVec3& star, double distance, const std::vector<double>& companions,
-                        double targetRadius) {
+void OrbitCamera::flyTo(const DVec3& star, double distance, const std::vector<DVec3>& landmarks,
+                        double targetRadius, const DVec3* flyby) {
     Flight& f = flight_;
     const double zoom0 = exposureDistance();  // before the flight state changes (may be mid-flight)
     const DVec3 eye0 = eye();
@@ -42,25 +43,43 @@ void OrbitCamera::flyTo(const DVec3& star, double distance, const std::vector<do
     const double stop = std::clamp(distance, kMinDistance, kMaxDistance);
     const double fov = fovY;
 
-    // Pace: slow down where a companion at separation C sweeps past (its angle atan(C/d) changes
-    // fastest, x/(1+x^2) per e-fold with x = C/d, at d = C), while the target's disk grows through
-    // ~0.6% of the view height (the point-to-sphere hand-over), and through the opening turn and a
-    // little beyond it, so the turn is watched before the ship speeds away.
+    // Pace: how much longer to spend per unit tau at each point of the route (>= 1). The camera
+    // moves at a steady rate in the integral of this (weighted tau, tw), so each term below
+    // lingers where there is something to see. Terms (weights are the tuning knobs):
+    //   sweep    a landmark star crossing the view fast. Its angular rate is speed sin(theta) / r;
+    //            speed is proportional to the local scale sigma, so per unit tau the rate is
+    //            w = sigma sin(theta) / r (capped at 1). For a companion at separation C of a star
+    //            approached head-on from distance d this is x / (1 + x^2), x = C / d, peaking at
+    //            d = C, which is where the companion visibly swings out from its host.
+    //   handoff  while the target's disk grows through ~0.6% of the view height (log-gaussian),
+    //            where the point sprite hands over to the resolved sphere.
+    //   turn     through the opening turn and easing off over the next 3 turn radii, so the turn
+    //            is watched before the ship speeds away.
+    //   pass     around the companion flyby, gaussian in arc length (width 1.5 separations), on
+    //            top of the sweep the companion itself causes there.
     const FlightPath& path = f.path;  // turnLength() is known before build() calls pace
-    auto pace = [companions, targetRadius, fov, &path](double d, double s) {
+    auto pace = [landmarks, targetRadius, fov, &path](const FlightPath::Sample& p) {
         double sweep = 0;
-        for (double C : companions) {
-            double x = C / d;
-            sweep = std::max(sweep, 2.0 * x / (1.0 + x * x));
+        for (const DVec3& L : landmarks) {
+            DVec3 rel = L - p.pos;
+            double r = length(rel);
+            if (r <= 0) continue;
+            double w = p.sigma * length(cross(p.dir, rel)) / (r * r);
+            sweep = std::max(sweep, std::min(w, 1.0));
         }
         double handoff = 0;
         if (targetRadius > 0) {
-            double z = (std::log((targetRadius / d) / fov) - std::log(0.006)) / 0.9;
+            double z = (std::log((targetRadius / p.D) / fov) - std::log(0.006)) / 0.9;
             handoff = std::exp(-0.5 * z * z);
         }
         double L = path.turnLength(), R = path.turnRadius();
-        double turn = 1.0 - smoothstep(L, L + 3.0 * R, s);
-        return 1.0 + 4.0 * sweep + 3.0 * handoff + 3.0 * turn;
+        double turn = 1.0 - smoothstep(L, L + 3.0 * R, p.s);
+        double pass = 0;  // linger past a companion being flown by
+        if (path.fliesBy()) {
+            double z = (p.s - path.flybyS()) / (1.5 * path.flybyScale());
+            pass = std::exp(-0.5 * z * z);
+        }
+        return 1.0 + 8.0 * sweep + 3.0 * handoff + 3.0 * turn + 3.0 * pass;
     };
 
     if (length(star - eye0) <= 0) return;
@@ -68,7 +87,7 @@ void OrbitCamera::flyTo(const DVec3& star, double distance, const std::vector<do
     // points at what the camera orbits (often a star a few radii away): keep the turn well inside
     // that distance so the route swings away from it rather than through it.
     const double turnRadius = std::min(kTurnRadius, 0.3 * current.distance);
-    f.path.build(eye0, fwd0, star, stop, turnRadius, pace);
+    f.path.build(eye0, fwd0, star, stop, turnRadius, pace, flyby);
     f.forward0 = fwd0;
     f.tau = 0;
     f.t = 0;
@@ -81,13 +100,15 @@ void OrbitCamera::flyTo(const DVec3& star, double distance, const std::vector<do
     f.turnTau = 0;
     for (const auto& smp : f.path.samples())
         if (smp.s <= f.path.turnLength()) f.turnTau = smp.tau;
-    // Longer for deeper (or slowed) trips, within 3-12 s of flying.
+    // Flight time grows with weighted tau: ~6.5 s for a plain 10-20 pc trip (Vega), ~11 s to
+    // Sirius (flyby of Sirius B), the 12 s cap for alpha Centauri (flyby of Toliman, Proxima). At the cap, the whole
+    // flight is compressed (cruise goes faster), not just the slow parts.
     f.flyDuration = std::clamp(1.5 + 0.12 * f.path.totalTw(), 3.0, 12.0);
     if (std::getenv("SC_FRAME_LOG"))
         std::fprintf(stderr,
-                     "route: length %.4g pc, turn %.3g AU (tau %.2f), tau %.3f, cruise %.3f, weighted %.3f, fly %.2f s, "
+                     "route: %s length %.4g pc, turn %.3g AU (tau %.2f), tau %.3f, cruise %.3f, weighted %.3f, fly %.2f s, "
                      "samples %zu\n",
-                     f.path.samples().back().s, f.path.turnLength() * 206264.8, f.turnTau, f.path.totalTau(),
+                     f.path.fliesBy() ? "(flyby)" : "", f.path.samples().back().s, f.path.turnLength() * 206264.8, f.turnTau, f.path.totalTau(),
                      f.path.cruiseTau(), f.path.totalTw(), f.flyDuration, f.path.samples().size());
     goal = current;
 }
@@ -114,8 +135,9 @@ OrbitCamera::RouteDisplay OrbitCamera::route() const {
     r.fromTau = f.tau;
     r.toTau = f.path.totalTau();
     if (f.phase == Phase::Plot) {
-        // Reveal in tau, slowly through the opening turn (and a little past it), then out to
-        // cruise, then the arrival.
+        // Reveal in tau, eased over kPlotSeconds: 45% of the time draws the opening turn plus one
+        // tau past it (slowly, it is close and large on screen), the next 35% out to cruise (mid-
+        // trip), the last 20% the arrival (far away, small on screen).
         double x = smoothstep(0.0, 1.0, f.t / kPlotSeconds);
         double total = f.path.totalTau();
         double a = std::min(f.turnTau + 1.0, total);
@@ -146,6 +168,8 @@ void OrbitCamera::update(double dt) {
                 break;
             }
             case Phase::Fly: {
+                // Position: steady in weighted tau (tw), eased in and out over the flight.
+                // Speed falls out of the route's scale and pacing; see FlightPath.h.
                 double x = std::min(f.t / f.flyDuration, 1.0);
                 f.progress = smoothstep(0.0, 1.0, x);
                 FlightPath::Sample here = f.path.atTw(f.progress * f.path.totalTw());
@@ -153,7 +177,23 @@ void OrbitCamera::update(double dt) {
                 const DVec3& eye = here.pos;
                 if (dt > 0) f.speed = length(eye - this->eye()) / dt;
                 const DVec3& star = f.path.star();
-                setPose(eye, f.path.lookDirection(f.tau), length(star - eye));
+                // View: along the route 0.6 tau ahead, so the camera leans into curves.
+                DVec3 look = f.path.lookDirection(f.tau);
+                if (f.path.fliesBy()) {
+                    // Gaze: turn the head to watch the companion go by, then back to the way
+                    // ahead. Only while near the pass (gaussian in arc length), only as far as
+                    // keeps the companion ~28 deg off centre (just inside the frame, vertical
+                    // half-FOV is 30 deg), and let it go once it falls behind (75-110 deg off the
+                    // way ahead), so the view never swings round to look backwards.
+                    const DVec3 toB = normalize(f.path.flybyStar() - eye);
+                    const double theta = std::acos(std::clamp(dot(look, toB), -1.0, 1.0));
+                    double z = (here.s - f.path.flybyS()) / (1.5 * f.path.flybyScale());
+                    double near = std::exp(-0.5 * z * z);
+                    double release = 1.0 - smoothstep(75.0 * kPi / 180, 110.0 * kPi / 180, theta);
+                    double turn = near * release * std::max(0.0, theta - 28.0 * kPi / 180);
+                    if (theta > 1e-6) look = slerp(look, toB, turn / theta);
+                }
+                setPose(eye, look, length(star - eye));
                 if (x >= 1.0) {  // arrived: orbit the star exactly
                     f.phase = Phase::None;
                     f.tau = f.path.totalTau();

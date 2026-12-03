@@ -35,13 +35,14 @@ public:
     // there is a pause, then the camera flies it like a ship: leaving along the current view,
     // sweeping slowly through a turn of a few AU onto the star, speeding up and running straight
     // in to `distance`. Ends orbiting the target.
-    // companions: distances (parsecs) from the target to nearby stars, e.g. a binary companion;
-    // the approach slows where each sweeps across the view (camera distance ~ its separation).
+    // landmarks: stars to take in on the way (the rest of the destination's system); the flight
+    // slows wherever one would sweep fast across the view.
+    // flyby: a close companion of the target to swing past on the way in (see FlightPath).
     // targetRadius: the target's radius (parsecs); the approach also slows while its disk grows
     // through a few to a few tens of pixels, where the point-to-sphere hand-over is seen.
     // Any zoom, pan, orbit or jump cancels the flight.
-    void flyTo(const DVec3& target, double distance, const std::vector<double>& companions = {},
-               double targetRadius = 0.0);
+    void flyTo(const DVec3& target, double distance, const std::vector<DVec3>& landmarks = {},
+               double targetRadius = 0.0, const DVec3* flyby = nullptr);
 
     // What a route display needs this frame (FlightRibbon).
     struct RouteDisplay {

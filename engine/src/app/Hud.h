@@ -23,6 +23,7 @@ struct HudState {
     float saturation = 1.0f;
     uint32_t starCount = 0;
     float fps = 0.0f;
+    float refreshHz = 0.0f;  // display refresh, the frame-rate cap with vsync (0 = uncapped/unknown)
     double zoomDistancePc = 0.0;  // camera distance from the orbit target
     DVec3 target;                 // orbit target, parsecs
     double speedPcPerSec = 0.0;   // fly-to speed; shown while > 0

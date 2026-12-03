@@ -82,6 +82,66 @@ static int keyFor(NSEvent* e) {
 - (void)flagsChanged:(NSEvent*)e { _input->shift = (e.modifierFlags & NSEventModifierFlagShift) != 0; }
 @end
 
+// Star browser: search field + table, reporting through InputState.
+@interface SCBrowser : NSObject <NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate>
+@property(nonatomic, assign) InputState* input;
+@property(nonatomic, strong) NSPanel* panel;
+@property(nonatomic, strong) NSSearchField* field;
+@property(nonatomic, strong) NSTableView* table;
+@property(nonatomic, strong) NSTextField* status;
+@property(nonatomic, strong) NSArray<NSArray<NSString*>*>* rows;
+@end
+
+@implementation SCBrowser
+- (NSInteger)numberOfRowsInTableView:(NSTableView*)t {
+    return (NSInteger)_rows.count;
+}
+- (NSView*)tableView:(NSTableView*)t viewForTableColumn:(NSTableColumn*)col row:(NSInteger)row {
+    NSTextField* cell = [t makeViewWithIdentifier:@"cell" owner:self];
+    if (!cell) {
+        cell = [NSTextField labelWithString:@""];
+        cell.identifier = @"cell";
+        cell.lineBreakMode = NSLineBreakByTruncatingTail;
+    }
+    NSInteger c = [t.tableColumns indexOfObject:col];
+    NSArray<NSString*>* r = _rows[(NSUInteger)row];
+    cell.stringValue = c < (NSInteger)r.count ? r[(NSUInteger)c] : @"";
+    cell.alignment = [col.identifier hasPrefix:@"R"] ? NSTextAlignmentRight : NSTextAlignmentLeft;
+    return cell;
+}
+- (void)tableViewSelectionDidChange:(NSNotification*)n {
+    if (_table.selectedRow >= 0) _input->browserSelected = (int)_table.selectedRow;
+}
+- (void)activate:(id)sender {
+    NSInteger row = _table.clickedRow >= 0 ? _table.clickedRow : _table.selectedRow;
+    if (row >= 0) _input->browserActivated = (int)row;
+}
+- (void)controlTextDidChange:(NSNotification*)n {
+    _input->browserQuery = _field.stringValue.UTF8String ?: "";
+    _input->browserQueryChanged = true;
+}
+// Arrow keys move through the results and Return chooses, without leaving the search field.
+- (BOOL)control:(NSControl*)c textView:(NSTextView*)tv doCommandBySelector:(SEL)sel {
+    NSInteger n = _table.numberOfRows, row = _table.selectedRow;
+    if (sel == @selector(moveDown:) || sel == @selector(moveUp:)) {
+        if (n == 0) return YES;
+        row = sel == @selector(moveDown:) ? std::min(n - 1, row + 1) : std::max<NSInteger>(0, row - 1);
+        [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)row] byExtendingSelection:NO];
+        [_table scrollRowToVisible:row];
+        return YES;
+    }
+    if (sel == @selector(insertNewline:)) {
+        if (n > 0) _input->browserActivated = (int)(row >= 0 ? row : 0);
+        return YES;
+    }
+    if (sel == @selector(cancelOperation:) && _field.stringValue.length == 0) {
+        [_panel orderOut:nil];  // Esc in an empty field closes the browser
+        return YES;
+    }
+    return NO;
+}
+@end
+
 @interface SCDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @property(nonatomic, assign) bool* closeFlag;
 @end
@@ -143,6 +203,8 @@ public:
             }
         }
         if (!window_.isKeyWindow) input_.leftDown = input_.rightDown = false;
+        // A star chosen in the browser: hand the keyboard back to the main window.
+        if (input_.browserActivated >= 0) [window_ makeKeyWindow];
         updateScale();
     }
 
@@ -176,7 +238,125 @@ public:
     }
     bool helpShown() const override { return help_ && help_.isVisible; }
 
+    void setBrowserColumns(const std::string& title, const std::vector<std::string>& columns) override {
+        browserTitle_ = title;
+        browserColumns_ = columns;
+    }
+    void setBrowserResults(const std::vector<std::vector<std::string>>& rows, const std::string& status) override {
+        if (!browser_) buildBrowser();
+        NSMutableArray* out = [NSMutableArray arrayWithCapacity:rows.size()];
+        for (const auto& r : rows) {
+            NSMutableArray* cells = [NSMutableArray arrayWithCapacity:r.size()];
+            for (const auto& c : r) [cells addObject:[NSString stringWithUTF8String:c.c_str()] ?: @""];
+            [out addObject:cells];
+        }
+        browser_.rows = out;
+        [browser_.table reloadData];
+        browser_.status.stringValue = [NSString stringWithUTF8String:status.c_str()] ?: @"";
+        if (const char* png = std::getenv("SC_BROWSER_PNG")) {  // testing: render the panel's contents
+            NSView* v = browser_.panel.contentView;
+            [v layoutSubtreeIfNeeded];
+            [browser_.table selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+            [browser_.table layoutSubtreeIfNeeded];
+            for (NSInteger r = 0; r < std::min<NSInteger>(browser_.table.numberOfRows, 20); ++r)
+                [browser_.table rowViewAtRow:r makeIfNecessary:YES];
+            [v displayIfNeeded];
+            NSTableView* t = browser_.table;
+            NSRect last = [t rectOfColumn:t.numberOfColumns - 1];
+            NSTextField* c0 = [t viewAtColumn:0 row:0 makeIfNecessary:YES];
+            std::fprintf(stderr, "browser: %ld rows, table %.0f wide (visible %.0f), last column ends at %.0f, row 0 '%s', status '%s', field '%s'\n",
+                         (long)t.numberOfRows, t.frame.size.width, t.enclosingScrollView.contentSize.width,
+                         NSMaxX(last), c0.stringValue.UTF8String, browser_.status.stringValue.UTF8String,
+                         browser_.field.placeholderString.UTF8String);
+            NSBitmapImageRep* rep = [v bitmapImageRepForCachingDisplayInRect:v.bounds];
+            [v cacheDisplayInRect:v.bounds toBitmapImageRep:rep];
+            [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+                writeToFile:[NSString stringWithUTF8String:png] atomically:YES];
+        }
+    }
+    void showBrowser(bool show) override {
+        if (show) {
+            if (!browser_) buildBrowser();
+            [browser_.panel makeKeyAndOrderFront:nil];
+            [browser_.panel makeFirstResponder:browser_.field];
+            [browser_.field selectText:nil];
+        } else if (browser_) {
+            [browser_.panel orderOut:nil];
+        }
+    }
+    bool browserShown() const override { return browser_ && browser_.panel.isVisible; }
+
 private:
+    void buildBrowser() {
+        const CGFloat W = 760, H = 460, pad = 12;
+        browser_ = [SCBrowser new];
+        browser_.input = &input_;
+        NSPanel* p = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, W, H)
+                                                styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                                                          NSWindowStyleMaskResizable | NSWindowStyleMaskUtilityWindow
+                                                  backing:NSBackingStoreBuffered
+                                                    defer:NO];
+        p.releasedWhenClosed = NO;
+        p.hidesOnDeactivate = NO;
+        p.floatingPanel = NO;
+        p.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+        p.title = [NSString stringWithUTF8String:browserTitle_.c_str()];
+        p.contentMinSize = NSMakeSize(420, 200);
+        [p center];
+        [p setFrameAutosaveName:@"StellarCartographyBrowser"];
+        NSView* content = p.contentView;
+
+        NSSearchField* field = [[NSSearchField alloc] initWithFrame:NSMakeRect(pad, H - pad - 28, W - 2 * pad, 28)];
+        field.placeholderString = @"Star name, designation, HIP / HD number or constellation  (* and ? wildcards)";
+        field.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
+        field.delegate = browser_;
+        field.sendsSearchStringImmediately = YES;
+        [content addSubview:field];
+
+        NSTextField* status = [NSTextField labelWithString:@""];
+        status.frame = NSMakeRect(pad, pad, W - 2 * pad, 18);
+        status.autoresizingMask = NSViewWidthSizable | NSViewMaxYMargin;
+        status.textColor = NSColor.secondaryLabelColor;
+        [content addSubview:status];
+
+        NSScrollView* scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(pad, pad + 26, W - 2 * pad, H - 2 * pad - 28 - 34)];
+        scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        scroll.hasVerticalScroller = YES;
+        NSTableView* table = [[NSTableView alloc] initWithFrame:scroll.bounds];
+        table.usesAlternatingRowBackgroundColors = YES;
+        table.allowsMultipleSelection = NO;
+        table.intercellSpacing = NSMakeSize(10, 2);
+        table.columnAutoresizingStyle = NSTableViewLastColumnOnlyAutoresizingStyle;
+        for (size_t i = 0; i < browserColumns_.size(); ++i) {
+            // Columns whose title starts with '>' are right-aligned (numbers).
+            std::string t = browserColumns_[i];
+            bool right = !t.empty() && t[0] == '>';
+            if (right) t.erase(0, 1);
+            NSTableColumn* col = [[NSTableColumn alloc]
+                initWithIdentifier:[NSString stringWithFormat:@"%@%zu", right ? @"R" : @"L", i]];
+            col.title = [NSString stringWithUTF8String:t.c_str()];
+            if (right) col.headerCell.alignment = NSTextAlignmentRight;
+            // Widths by position (name, designation, constellation, type, numbers); the panel
+            // is resizable and columns can be dragged wider.
+            static const CGFloat kWidths[] = {160, 100, 120, 100};
+            col.width = right ? (i + 1 == browserColumns_.size() ? 50 : 80) : (i < 4 ? kWidths[i] : 100);
+            col.minWidth = 40;
+            [table addTableColumn:col];
+        }
+        table.dataSource = browser_;
+        table.delegate = browser_;
+        table.target = browser_;
+        table.doubleAction = @selector(activate:);
+        scroll.documentView = table;
+        [content addSubview:scroll];
+
+        browser_.panel = p;
+        browser_.field = field;
+        browser_.table = table;
+        browser_.status = status;
+        browser_.rows = @[];
+    }
+
     // Help panel: dark, HUD colours, two columns (keys, action) per section.
     void buildHelp() {
         NSColor* (^rgb)(int, int, int) = ^(int r, int g, int b) {
@@ -275,6 +455,9 @@ private:
     SCView* view_;
     SCDelegate* delegate_;
     NSPanel* help_ = nil;
+    SCBrowser* browser_ = nil;
+    std::string browserTitle_ = "Find";
+    std::vector<std::string> browserColumns_;
     std::string helpTitle_ = "Controls";
     std::vector<HelpSection> helpSections_;
     InputState input_;

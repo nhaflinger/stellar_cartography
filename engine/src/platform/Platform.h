@@ -32,10 +32,18 @@ struct InputState {
     std::array<bool, 256> down{};     // held
     std::array<bool, 256> pressed{};  // went down this frame
 
+    // Browser window (see Window::showBrowser).
+    std::string browserQuery;         // the search text, as typed
+    bool browserQueryChanged = false; // edited this frame
+    int browserSelected = -1;         // row picked this frame (click / arrow keys)
+    int browserActivated = -1;        // row chosen this frame (double-click / Return)
+
     void beginFrame() {
         mouseDX = mouseDY = scrollY = pinch = 0;
         clicked = doubleClicked = false;
         pressed.fill(false);
+        browserQueryChanged = false;
+        browserSelected = browserActivated = -1;
     }
 };
 
@@ -74,6 +82,15 @@ public:
     virtual void setHelp(const std::string& title, const std::vector<HelpSection>& sections) = 0;
     virtual void showHelp(bool show) = 0;
     virtual bool helpShown() const = 0;
+
+    // A separate browser window: a search field above a results table. Typing reports the query
+    // (InputState::browserQuery); the app answers with setBrowserResults. Picking and choosing
+    // rows are reported in InputState. While it is open and focused it takes the keyboard;
+    // choosing a row hands the keyboard back to the main window.
+    virtual void setBrowserColumns(const std::string& title, const std::vector<std::string>& columns) = 0;
+    virtual void setBrowserResults(const std::vector<std::vector<std::string>>& rows, const std::string& status) = 0;
+    virtual void showBrowser(bool show) = 0;  // showing also focuses the search field
+    virtual bool browserShown() const = 0;
 };
 
 std::string executableDirectory();
