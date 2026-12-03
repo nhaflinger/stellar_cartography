@@ -51,8 +51,9 @@ void OrbitCamera::flyTo(const DVec3& star, double distance, const std::vector<DV
     //            w = sigma sin(theta) / r (capped at 1). For a companion at separation C of a star
     //            approached head-on from distance d this is x / (1 + x^2), x = C / d, peaking at
     //            d = C, which is where the companion visibly swings out from its host.
-    //   handoff  while the target's disk grows through ~0.6% of the view height (log-gaussian),
-    //            where the point sprite hands over to the resolved sphere.
+    //   handoff  while the target's disk grows through ~4% of the view height (log-gaussian),
+    //            where the point sprite hands over to the resolved sphere (once the disk is as
+    //            big as the sprite's white core; see ResolvedStars).
     //   turn     through the opening turn and easing off over the next 3 turn radii, so the turn
     //            is watched before the ship speeds away.
     //   pass     around the companion flyby, gaussian in arc length (width 1.5 separations), on
@@ -69,7 +70,7 @@ void OrbitCamera::flyTo(const DVec3& star, double distance, const std::vector<DV
         }
         double handoff = 0;
         if (targetRadius > 0) {
-            double z = (std::log((targetRadius / p.D) / fov) - std::log(0.006)) / 0.9;
+            double z = (std::log((targetRadius / p.D) / fov) - std::log(0.04)) / 0.9;
             handoff = std::exp(-0.5 * z * z);
         }
         double L = path.turnLength(), R = path.turnRadius();

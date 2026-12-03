@@ -45,10 +45,16 @@ vertex StarVertexOut starVertex(uint vid [[vertex_id]],
 
     // Faint stars: fixed minimum footprint, intensity tracks flux.
     // Bright stars: footprint grows slowly, total energy (size^2 * intensity) still tracks flux.
-    float size = clamp(u.pointSizeMin * pow(flux, 0.25), u.pointSizeMin, u.pointSizeMax);
+    // Past pointSizeMax, very slow further growth (see SC_STAR_SIZE_GROWTH); mirrored in
+    // Photometry.h starPointSize.
+    float size = max(u.pointSizeMin * pow(flux, 0.25), u.pointSizeMin);
+    if (size > u.pointSizeMax) {
+        float capFlux = pow(u.pointSizeMax / u.pointSizeMin, 4.0);
+        size = min(u.pointSizeMax * pow(flux / capFlux, SC_STAR_SIZE_GROWTH), u.pointSizeMax * SC_STAR_SIZE_CEIL);
+    }
     float k = u.pointSizeMin / size;
     // Cap the peak so the brightest stars keep a soft profile instead of a flat white disk; beyond
-    // this they only grow in size (and close up they hand over to ResolvedStars).
+    // this they only grow in size, slowly (and close up they hand over to ResolvedStars).
     float intensity = min(flux * k * k, SC_STAR_PEAK);
 
     float3 c = srgbToLinear(float3(s.rgbFlags.rgb) / 255.0);

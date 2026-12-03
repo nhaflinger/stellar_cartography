@@ -51,12 +51,14 @@ struct Options {
     bool fullscreen = false;
     bool showHelp = false;
     std::string startView = "sol";
+    double zoom = 0;             // testing: start at this distance (pc) from the view's target
     std::string select;          // star to select at startup (name, designation or "HIP n")
     bool gotoSelected = false;   // and start next to it
     float clickX = -1, clickY = -1;  // testing: simulate a click here (points) on frame 3
     bool doubleClick = false;
     std::string flyTo;           // testing: fly to this star from the start view on frame 3
     std::string find;            // testing: run a star-browser search (results logged with SC_FRAME_LOG)
+    std::vector<std::pair<int, char>> keys;  // testing: key presses "g@10,v@20" (key at frame)
 };
 
 std::string lower(std::string s) {
@@ -152,9 +154,20 @@ Options parseArgs(int argc, char** argv) {
         else if (a == "--screenshot") o.screenshotPath = next();
         else if (a == "--frames") o.frames = std::stoi(next());
         else if (a == "--view") o.startView = next();
+        else if (a == "--zoom") o.zoom = std::stod(next());
         else if (a == "--select") o.select = next();
         else if (a == "--fly") { o.flyTo = next(); }
         else if (a == "--find") { o.find = next(); }
+        else if (a == "--keys") {
+            std::string list = next();
+            for (size_t p = 0; p < list.size();) {
+                size_t e = list.find(',', p);
+                std::string item = list.substr(p, e == std::string::npos ? std::string::npos : e - p);
+                size_t at = item.find('@');
+                if (at == 1) o.keys.push_back({std::stoi(item.substr(2)), item[0]});
+                p = e == std::string::npos ? list.size() : e + 1;
+            }
+        }
         else if (a == "--goto") { o.select = next(); o.gotoSelected = true; }
         else if (a == "--double-click") { o.doubleClick = true; o.clickX = std::stof(next()); o.clickY = std::stof(next()); }
         else if (a == "--click") { o.clickX = std::stof(next()); o.clickY = std::stof(next()); }
@@ -262,6 +275,7 @@ int run(const Options& opt) {
     OrbitCamera camera;
     camera.goal = presetView(opt.startView == "local" ? '2' : opt.startView == "top" ? '3'
                              : opt.startView == "sun"   ? '4' : '1');
+    if (opt.zoom > 0) camera.goal.distance = opt.zoom;  // testing
     camera.snap();
     bool autoGainOn = true;
     ResolvedStars resolved;
@@ -384,6 +398,8 @@ int run(const Options& opt) {
             simulated.clickY = opt.clickY;
             simulated.doubleClicked = opt.doubleClick;
         }
+        for (const auto& [kf, key] : opt.keys)
+            if (kf == frame) simulated.pressed[static_cast<unsigned char>(key)] = true;
         const auto& in = opt.frames > 0 ? simulated : window->input();
         // Left-button motion only counts as a drag past a few points: clicks and double-clicks on a
         // trackpad wobble slightly, and must not nudge the camera.
@@ -478,7 +494,9 @@ int run(const Options& opt) {
         View view = camera.makeView(w, h, window->contentScale());
         float gain = autoGain(camera.exposureDistance(), autoGainOn);
         resolved.update(view, catalog, renderer.settings.saturation,
-                        0.5f * renderer.settings.pointSizeMax * view.pixelScale);
+                        SpriteModel{renderer.settings.magReference + gain, renderer.settings.exposure,
+                                    renderer.settings.pointSizeMin * view.pixelScale,
+                                    renderer.settings.pointSizeMax * view.pixelScale});
         lastView = view;
         lastGain = gain;
         if (frameLog && selected != kNoStar) {
@@ -551,8 +569,24 @@ int run(const Options& opt) {
             labelLayer.frameSeconds = frameDt;
             labelLayer.layout(view, renderer.settings, gain, text);
             lines.begin(view);
-            grid.draw(view, camera.current.distance, catalog, labelLayer.placedStars(), labelLayer.placedOpacity(), lines,
-                      text);
+            // Grid scale (picks which distance rings show, and how far out drop lines reach): the
+            // zoom distance, or the distance from the Sun (where the rings are centred) if larger,
+            // and never below 3 pc. Close to a star, after a fly-to or in the Sun close-up (4),
+            // the zoom is a few stellar radii; without these, no ring would qualify and the grid
+            // and drop lines would vanish.
+            constexpr double kMinGridScalePc = 3.0;
+            const double gridScale = std::max({camera.current.distance, length(view.eye), kMinGridScalePc});
+            // Drop lines for labelled stars, except stars drawn as a disk (lines have no depth, so
+            // the line would be drawn across the star instead of hidden behind or below it).
+            std::vector<uint32_t> dropStars;
+            std::vector<float> dropOpacity;
+            for (size_t k = 0; k < labelLayer.placedStars().size(); ++k) {
+                uint32_t j = labelLayer.placedStars()[k];
+                if (resolved.diskPixels(j) > 4.0f * view.pixelScale) continue;
+                dropStars.push_back(j);
+                dropOpacity.push_back(labelLayer.placedOpacity()[k]);
+            }
+            grid.draw(view, gridScale, catalog, dropStars, dropOpacity, lines, text);
             lines.flush(c, target);
             ribbon.draw(c, target, view, camera.route(), float(clockSeconds));
             if (selected != kNoStar) {

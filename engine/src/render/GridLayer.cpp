@@ -92,7 +92,13 @@ void GridLayer::draw(const View& view, double scale, const data::StarCatalog& ca
     }
 
     // ---- Sun marker --------------------------------------------------------------------------
-    if (scale > 1e-3) lines.addCircle(sun, scale * 0.012, kX, kY, rgba(255, 205, 120, 0.85f), 1.5f, 48);
+    // A small ring around the Sun, for finding it from afar: a fixed size on screen (~0.7 deg
+    // radius), so its radius follows the camera's distance from the Sun. Faded in between 0.2 and
+    // 1 pc out: closer, the Sun is bright enough to find and its glow would swallow the ring.
+    const double sunDist = length(view.eye - sun);
+    const float markerAlpha = smoothstep(0.2f, 1.0f, float(sunDist));
+    if (markerAlpha > 0)
+        lines.addCircle(sun, 0.012 * sunDist, kX, kY, rgba(255, 205, 120, 0.85f * markerAlpha), 1.5f, 48);
 
     // ---- drop lines from labelled stars to the plane -----------------------------------------
     if (!dropLines) return;

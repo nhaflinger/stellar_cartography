@@ -51,7 +51,7 @@ namespace sc {
 //    tau", and the camera moves at a steady rate in tw (eased at both ends). Current terms:
 //      +8 x sweep    a landmark star (the destination's companions) crossing the view fast:
 //                    sweep = sigma sin(theta) / r, its angular rate per tau, capped at 1
-//      +3 x handoff  the destination's disk growing through ~0.6% of the view height, where the
+//      +3 x handoff  the destination's disk growing through ~4% of the view height, where the
 //                    point sprite hands over to the resolved sphere
 //      +3 x turn     during the opening turn, easing off over the next 3 turn radii
 //      +3 x pass     around the companion flyby (gaussian, width 1.5 separations)

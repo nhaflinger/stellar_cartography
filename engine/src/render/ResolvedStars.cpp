@@ -16,7 +16,7 @@ float srgbToLinear(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 
 
 }  // namespace
 
-void ResolvedStars::update(const View& view, const data::StarCatalog& cat, float saturation, float spriteRadiusPixels) {
+void ResolvedStars::update(const View& view, const data::StarCatalog& cat, float saturation, const SpriteModel& sprites) {
     entries_.clear();
     instances_.clear();
     suppress_ = {};
@@ -44,17 +44,22 @@ void ResolvedStars::update(const View& view, const data::StarCatalog& cat, float
         const auto& s = cat.stars[e.index];
         DVec3 rel = DVec3(double(s.x), double(s.y), double(s.z)) - view.eye;
         float fade = smoothstep(settings.minDiskPixels, settings.diskFadeInPixels, e.diskPixels);
-        // Hand-over from point to disk, ramped in log disk size from first resolution until the
-        // disk is as big as the sprite's white core.
+        // Hand-over from point to disk.
         //
         // A saturated sprite (peak P, Gaussian exp(-6 r^2) over radius R) shows white out to where
-        // P*keep*exp(-6 r^2) ~ W (W ~ 2.3 is white after tone mapping): r = R sqrt(ln(P keep / W) / 6).
-        // Fading keep geometrically from 1 to W/P makes that white core shrink steadily onto the
-        // growing disk, instead of holding and then collapsing at the end of a linear fade.
-        const float spriteR = std::max(spriteRadiusPixels, settings.minDiskPixels * 4.0f);
+        // P*keep*exp(-6 r^2) ~ W (W ~ 2.3 is white after tone mapping): r = R sqrt(ln(P keep / W) / 6),
+        // so at full strength its white core has radius coreR. The star's visible size is the larger
+        // of that core and the disk, and must only grow as the camera approaches (and only shrink as
+        // it recedes). So the sprite stays at full strength until the disk has grown to the core's
+        // size, then fades while the disk grows to twice that: fading keep geometrically from 1 to
+        // W/P shrinks the core as sqrt(1 - handoff), always inside the growing disk. (Starting the
+        // fade earlier, while the disk was still small, made the star shrink and then grow again
+        // on the way in, and swell when backing away.) Until then the disk is drawn under the
+        // sprite, at least as bright as the glow around it, so it does not show.
+        const float spriteR = std::max(sprites.radiusPx(s.absMag, float(e.distancePc)), settings.minDiskPixels * 4.0f);
         const float white = 2.3f, lnRatio = std::log(SC_STAR_PEAK / white);
         const float coreR = spriteR * std::sqrt(lnRatio / 6.0f);
-        float handoff = smoothstep(std::log(settings.minDiskPixels), std::log(coreR), std::log(e.diskPixels));
+        float handoff = smoothstep(std::log(coreR), std::log(2.0f * coreR), std::log(e.diskPixels));
         float keep = std::exp(-lnRatio * handoff) * (1.0f - smoothstep(0.8f, 1.0f, handoff));
         // Sprite brightness just outside the disk edge: the disk must be at least that bright.
         float r = e.diskPixels / spriteR;
