@@ -119,17 +119,26 @@ def write_info_tsv(path: Path, t: pd.DataFrame) -> None:
     out.to_csv(path, sep="\t", index=False, lineterminator="\n", encoding="utf-8")
 
 
+def select_records(table: pd.DataFrame, max_dist_pc: float | None = None) -> pd.DataFrame:
+    """The rows exported as engine records, in record order (row i = record i in stars.scst).
+
+    Shared with the enrichment stage, which must key its outputs by the same record index.
+    """
+    flags = table["flags"].to_numpy()
+    keep = (flags & int(StarFlags.NO_DISTANCE)) == 0
+    keep &= table["abs_mag"].notna().to_numpy()
+    if max_dist_pc is not None:
+        keep &= (table["dist_pc"] <= max_dist_pc).to_numpy()
+    return table[keep].sort_values("abs_mag", kind="stable").reset_index(drop=True)
+
+
 def export(table: pd.DataFrame, out_dir: Path, *, sources: list[str], attribution: list[str],
            max_dist_pc: float | None = None) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     table.to_parquet(out_dir / "stars.parquet", index=False)
 
     flags = table["flags"].to_numpy()
-    keep = (flags & int(StarFlags.NO_DISTANCE)) == 0
-    keep &= table["abs_mag"].notna().to_numpy()
-    if max_dist_pc is not None:
-        keep &= (table["dist_pc"] <= max_dist_pc).to_numpy()
-    t = table[keep].sort_values("abs_mag", kind="stable").reset_index(drop=True)
+    t = select_records(table, max_dist_pc)
 
     rgb8 = linear_to_srgb8(teff_to_linear_rgb(t["teff_k"].to_numpy()))
     rec = np.zeros(len(t), dtype=RECORD_DTYPE)
