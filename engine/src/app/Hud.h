@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "core/Math.h"
+#include "platform/Platform.h"
 #include "render/LabelMode.h"
 #include "render/TextRenderer.h"
 #include "render/View.h"
@@ -12,7 +13,6 @@ namespace sc {
 
 // Everything the on-screen status readout reports.
 struct HudState {
-    bool showHelp = false;
     bool showStatus = true;
     LabelMode labels = LabelMode::Names;
     bool grid = true;
@@ -25,15 +25,20 @@ struct HudState {
     float fps = 0.0f;
     double zoomDistancePc = 0.0;  // camera distance from the orbit target
     DVec3 target;                 // orbit target, parsecs
+    double speedPcPerSec = 0.0;   // fly-to speed; shown while > 0
 };
 
-// The single list of controls: printed to the terminal and drawn in the help panel.
+// Non-ASCII characters the HUD draws (the speed readout's scientific notation).
+std::vector<uint32_t> hudCodepoints();
+
+// The single list of controls: printed to the terminal and shown in the help window.
 void printControls();
+std::vector<platform::HelpSection> helpSections();
 
 // Screen areas the HUD will cover this frame (for keeping star labels clear of it).
 std::vector<ScreenRect> hudRegions(const TextRenderer& text, const View& view, const HudState& state);
 
-// Queues the help panel (if enabled) and the status bar onto text.
+// Queues the status bar and speed readout onto text.
 void drawHud(TextRenderer& text, const View& view, const HudState& state);
 
 }  // namespace sc

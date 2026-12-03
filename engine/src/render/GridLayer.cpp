@@ -44,7 +44,8 @@ const DVec3 kX{1, 0, 0}, kY{0, 1, 0};
 std::vector<uint32_t> GridLayer::codepoints() { return {0x00B0 /* ° */, 0x00B7 /* · */}; }
 
 void GridLayer::draw(const View& view, double scale, const data::StarCatalog& catalog,
-                     const std::vector<uint32_t>& labelledStars, LineRenderer& lines, TextRenderer& text) const {
+                     const std::vector<uint32_t>& labelledStars, const std::vector<float>& labelOpacity,
+                     LineRenderer& lines, TextRenderer& text) const {
     if (!enabled) return;
     const DVec3 sun{0, 0, 0};
 
@@ -95,14 +96,16 @@ void GridLayer::draw(const View& view, double scale, const data::StarCatalog& ca
 
     // ---- drop lines from labelled stars to the plane -----------------------------------------
     if (!dropLines) return;
-    for (uint32_t idx : labelledStars) {
+    for (size_t k = 0; k < labelledStars.size(); ++k) {
+        const uint32_t idx = labelledStars[k];
         const auto& s = catalog.stars[idx];
         if (s.flags & data::StarFlag::Sun) continue;
         DVec3 p{s.x, s.y, s.z};
         DVec3 foot{s.x, s.y, 0.0};
         if (std::abs(s.z) < scale * 1e-3) continue;
         // Fade drop lines for stars far outside the grid.
-        float a = 1.0f - smoothstep(1.0f, 2.0f, float(length(foot) / maxR));
+        float a = (1.0f - smoothstep(1.0f, 2.0f, float(length(foot) / maxR))) *
+                  (k < labelOpacity.size() ? labelOpacity[k] : 1.0f);  // fade with the label
         if (a <= 0) continue;
         lines.addLine(p, foot, rgba(110, 155, 220, 0.22f * a), 1.0f);
         lines.addCircle(foot, scale * 0.004, kX, kY, rgba(110, 155, 220, 0.4f * a), 1.0f, 16);

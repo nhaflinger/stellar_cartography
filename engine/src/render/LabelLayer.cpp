@@ -30,7 +30,12 @@ std::vector<uint32_t> LabelLayer::codepoints() const {
 void LabelLayer::layout(const View& view, const StarRenderSettings& stars, float magReferenceOffset,
                         TextRenderer& text) {
     placed_.clear();
-    if (mode == LabelMode::Off || view.width == 0 || view.height == 0) return;
+    placedOpacity_.clear();
+    if (mode == LabelMode::Off || view.width == 0 || view.height == 0) {
+        opacity_.clear();
+        return;
+    }
+    const float step = float(frameSeconds / fadeSeconds);
 
     const float W = float(view.width), H = float(view.height);
     const float magRef = stars.magReference + magReferenceOffset;
@@ -46,7 +51,9 @@ void LabelLayer::layout(const View& view, const StarRenderSettings& stars, float
         DVec3 rel = DVec3(double(s.x), double(s.y), double(s.z)) - view.eye;
         float dist = float(length(rel));
         float flux = starFlux(s.absMag, dist, magRef, stars.exposure);
-        if (flux < minFlux) continue;
+        auto shown = opacity_.find(l.index);
+        const bool wasShown = shown != opacity_.end() && shown->second > 0;
+        if (flux < minFlux * (wasShown ? 0.6f : 1.0f)) continue;  // hysteresis on the threshold too
 
         Vec4 clip = view.viewProj * Vec4{float(rel.x), float(rel.y), float(rel.z), 1.0f};
         if (clip.w <= 0) continue;
@@ -58,7 +65,7 @@ void LabelLayer::layout(const View& view, const StarRenderSettings& stars, float
         // the orbit target sits), so the focus of attention is always named.
         float r2 = nx * nx * (W / H) * (W / H) + ny * ny;
         float centreBoost = 1.0f + 50.0f * std::exp(-r2 / (2.0f * 0.05f * 0.05f));
-        float priority = flux * (l.name.empty() ? 1.0f : 4.0f) * centreBoost;
+        float priority = flux * (l.name.empty() ? 1.0f : 4.0f) * centreBoost * (wasShown ? 4.0f : 1.0f);
         scratch_.push_back({&l, str, (nx * 0.5f + 0.5f) * W, (0.5f - ny * 0.5f) * H, flux, priority,
                             0.5f * starPointSize(flux, sizeMin, sizeMax)});
     }
@@ -71,25 +78,52 @@ void LabelLayer::layout(const View& view, const StarRenderSettings& stars, float
     // Layout ignores HUD panels, so toggling a panel never changes labels elsewhere;
     // labels a panel covers keep their slot but are simply not drawn.
     std::vector<ScreenRect> placed;
+    struct Fading {
+        const Candidate* c;
+        ScreenRect r;
+        float x, baseline;
+    };
+    std::vector<Fading> fading;  // candidates that lost their slot but are still fading out
+    std::unordered_map<uint32_t, float> next;
+    auto draw = [&](const Candidate& c, float x, float baseline, float opacity) {
+        Rgba8 col = c.label->name.empty() ? kDesignationColor : kNameColor;
+        float a = std::clamp(0.45f + 0.3f * std::log10(c.flux / minFlux), 0.45f, 1.0f) * opacity;
+        col.a = uint8_t(std::clamp(a, 0.0f, 1.0f) * 255.0f);
+        text.addText(*c.text, x, baseline, col);
+        placed_.push_back(c.label->index);
+        placedOpacity_.push_back(opacity);
+    };
     for (const Candidate& c : scratch_) {
-        if (int(placed.size()) >= maxLabels) break;
+        auto it = opacity_.find(c.label->index);
+        const float prev = it != opacity_.end() ? it->second : 0.0f;
         float w = text.measure(*c.text);
         // Glow radius grows with brightness; keep the label just outside the visible core.
         float disk = resolved ? resolved->diskPixels(c.label->index) : 0.0f;
         float x = c.sx + std::max({c.starRadius * 0.6f, 2.0f * view.pixelScale, disk}) + gap;
         float baseline = c.sy + (font.ascent - font.descent) * 0.5f;
         ScreenRect r{x - pad, baseline - font.ascent - pad, x + w + pad, baseline + font.descent + pad};
-        if (r.x1 > W || r.y0 < 0 || r.y1 > H) continue;
-        if (std::any_of(placed.begin(), placed.end(), [&](const ScreenRect& p) { return p.overlaps(r); })) continue;
+        bool fits = int(placed.size()) < maxLabels && r.x1 <= W && r.y0 >= 0 && r.y1 <= H &&
+                    std::none_of(placed.begin(), placed.end(), [&](const ScreenRect& p) { return p.overlaps(r); });
+        if (!fits) {
+            if (prev > 0) fading.push_back({&c, r, x, baseline});
+            continue;
+        }
         placed.push_back(r);
+        float opacity = std::min(1.0f, prev + step);
+        next[c.label->index] = opacity;
         if (std::any_of(blocked.begin(), blocked.end(), [&](const ScreenRect& b) { return b.overlaps(r); })) continue;
-        placed_.push_back(c.label->index);
-
-        Rgba8 col = c.label->name.empty() ? kDesignationColor : kNameColor;
-        float a = std::clamp(0.45f + 0.3f * std::log10(c.flux / minFlux), 0.45f, 1.0f);
-        col.a = uint8_t(a * 255.0f);
-        text.addText(*c.text, x, baseline, col);
+        draw(c, x, baseline, opacity);
     }
+    // Labels that lost their slot fade out where they are, unless a placed label now covers them.
+    for (const Fading& f : fading) {
+        float opacity = opacity_[f.c->label->index] - step;
+        if (opacity <= 0) continue;
+        if (std::any_of(placed.begin(), placed.end(), [&](const ScreenRect& p) { return p.overlaps(f.r); })) continue;
+        next[f.c->label->index] = opacity;
+        if (std::any_of(blocked.begin(), blocked.end(), [&](const ScreenRect& b) { return b.overlaps(f.r); })) continue;
+        draw(*f.c, f.x, f.baseline, opacity);
+    }
+    opacity_ = std::move(next);
 }
 
 }  // namespace sc

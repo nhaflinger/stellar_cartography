@@ -41,7 +41,7 @@ const std::vector<ControlGroup>& controlGroups() {
           {"-  =", "Colour saturation"},
           {"F", "Fullscreen"}}},
         {"OTHER",
-         {{"H", "This help"},
+         {{"H", "Show / hide this help window"},
           {"I", "Status bar"},
           {"P", "Screenshot"},
           {"Esc", "Deselect / leave full screen / quit"}}},
@@ -49,11 +49,7 @@ const std::vector<ControlGroup>& controlGroups() {
     return groups;
 }
 
-const Rgba8 kPanel{6, 12, 26, 236};
-const Rgba8 kRule{70, 110, 180, 160};
 const Rgba8 kHeading{255, 186, 110, 255};
-const Rgba8 kKey{255, 205, 140, 255};
-const Rgba8 kAction{205, 220, 245, 255};
 const Rgba8 kStatus{165, 190, 230, 235};
 const Rgba8 kOn{140, 220, 160, 255};
 const Rgba8 kOff{150, 150, 165, 255};
@@ -81,42 +77,48 @@ std::string formatDistance(double pc) {
     return b;
 }
 
-ScreenRect drawHelp(TextRenderer* out, const TextRenderer& text, const View& view) {
+// Speed: km/s below a tenth of light speed, then multiples of c.
+std::string formatSpeed(double pcPerSec) {
+    constexpr double kKmPerPc = 3.0856775814913673e13, kC = 299792.458;
+    double kms = pcPerSec * kKmPerPc, c = kms / kC;
+    char b[64];
+    if (c < 0.1) {
+        if (kms < 100) std::snprintf(b, sizeof b, "%.3g km/s", kms);
+        else {
+            double p = std::pow(10.0, std::floor(std::log10(kms)) - 2);
+            return withCommas(uint64_t(std::llround(std::round(kms / p) * p))) + " km/s";
+        }
+    } else if (c < 10) std::snprintf(b, sizeof b, "%.2f c", c);
+    else if (c < 1000) std::snprintf(b, sizeof b, "%.0f c", c);
+    else {  // scientific: "1.23 × 10⁸ c"
+        int e = int(std::floor(std::log10(c)));
+        double m = c / std::pow(10.0, e);
+        if (m >= 9.995) m /= 10, ++e;
+        static const char* kSup[] = {"⁰", "¹", "²", "³", "⁴", "⁵", "⁶", "⁷", "⁸", "⁹"};
+        std::snprintf(b, sizeof b, "%.2f × 10", m);
+        std::string out = b;
+        for (char d : std::to_string(e)) out += kSup[d - '0'];
+        return out + " c";
+    }
+    return b;
+}
+
+// Speed readout, bottom right, while flying a route.
+ScreenRect drawSpeed(TextRenderer* out, const TextRenderer& text, const View& view, const HudState& st) {
     const FontAtlas& f = text.font();
     const float s = view.pixelScale;
-    const float line = std::round(f.lineHeight * 1.25f);
-    const float pad = 16 * s, gap = 24 * s;
-
-    float keyW = 0, actW = 0;
-    int rows = 0;
-    for (const auto& g : controlGroups()) {
-        actW = std::max(actW, text.measure(g.title));
-        for (const auto& c : g.controls) {
-            keyW = std::max(keyW, text.measure(c.keys));
-            actW = std::max(actW, text.measure(c.action));
-        }
-        rows += int(g.controls.size()) + 2;  // heading + spacer
-    }
-    float x0 = 24 * s, y0 = 24 * s;
-    float w = pad * 2 + keyW + gap + actW;
-    float h = pad * 2 + line * float(rows - 1);
-    ScreenRect rect{x0, y0, x0 + w, y0 + h};
+    const float pad = 10 * s;
+    const std::string label = "SPEED ", value = formatSpeed(st.speedPcPerSec);
+    // Fixed width (for a wide value) so the panel does not jitter as digits change.
+    float w = text.measure(label) + std::max(text.measure(value), text.measure("88,888,888 km/s")) + pad * 2;
+    float x1 = float(view.width) - 24 * s, yBottom = float(view.height) - 20 * s;
+    float y = yBottom - pad - f.descent;
+    ScreenRect rect{x1 - w, y - f.ascent - pad, x1, yBottom};
     if (!out) return rect;
-    out->addRect(x0, y0, x0 + w, y0 + h, kPanel);
-    out->addRect(x0, y0, x0 + 3 * s, y0 + h, kHeading);  // accent bar
-
-    float y = y0 + pad + f.ascent;
-    for (const auto& g : controlGroups()) {
-        out->addText(g.title, x0 + pad, y, kHeading, false);
-        out->addRect(x0 + pad, y + f.descent + 2 * s, x0 + w - pad, y + f.descent + 2 * s + std::max(1.0f, s), kRule);
-        y += line;
-        for (const auto& c : g.controls) {
-            out->addText(c.keys, x0 + pad, y, kKey, false);
-            out->addText(c.action, x0 + pad + keyW + gap, y, kAction, false);
-            y += line;
-        }
-        y += line;
-    }
+    out->addRect(rect.x0, rect.y0, rect.x1, rect.y1, {6, 12, 26, 190});
+    out->addRect(rect.x0, rect.y0, rect.x0 + 3 * s, rect.y1, kHeading);  // accent bar
+    out->addText(label, rect.x0 + pad, y, kStatus, false);
+    out->addText(value, rect.x0 + pad + text.measure(label), y, kHeading, false);
     return rect;
 }
 
@@ -177,6 +179,20 @@ ScreenRect drawStatus(TextRenderer* out, const TextRenderer& text, const View& v
 
 }  // namespace
 
+std::vector<uint32_t> hudCodepoints() {
+    return {0x00D7, 0x2070, 0x00B9, 0x00B2, 0x00B3, 0x2074, 0x2075, 0x2076, 0x2077, 0x2078, 0x2079};
+}
+
+std::vector<platform::HelpSection> helpSections() {
+    std::vector<platform::HelpSection> out;
+    for (const auto& g : controlGroups()) {
+        platform::HelpSection sec{g.title, {}};
+        for (const auto& c : g.controls) sec.rows.emplace_back(c.keys, c.action);
+        out.push_back(std::move(sec));
+    }
+    return out;
+}
+
 void printControls() {
     for (const auto& g : controlGroups()) {
         std::printf("%s\n", g.title);
@@ -186,14 +202,14 @@ void printControls() {
 
 std::vector<ScreenRect> hudRegions(const TextRenderer& text, const View& view, const HudState& state) {
     std::vector<ScreenRect> r;
-    if (state.showHelp) r.push_back(drawHelp(nullptr, text, view));
     if (state.showStatus) r.push_back(drawStatus(nullptr, text, view, state));
+    if (state.speedPcPerSec > 0) r.push_back(drawSpeed(nullptr, text, view, state));
     return r;
 }
 
 void drawHud(TextRenderer& text, const View& view, const HudState& state) {
-    if (state.showHelp) drawHelp(&text, text, view);
     if (state.showStatus) drawStatus(&text, text, view, state);
+    if (state.speedPcPerSec > 0) drawSpeed(&text, text, view, state);
 }
 
 }  // namespace sc

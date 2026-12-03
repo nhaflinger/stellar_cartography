@@ -39,6 +39,12 @@ struct InputState {
     }
 };
 
+// A titled list of (keys, action) rows, for the help window.
+struct HelpSection {
+    std::string title;
+    std::vector<std::pair<std::string, std::string>> rows;
+};
+
 struct WindowDesc {
     uint32_t width = 1600, height = 900;  // in points
     std::string title = "Stellar Cartography";
@@ -62,6 +68,12 @@ public:
     // Display refresh interval in seconds for the screen the window is on (0 if unknown).
     virtual double refreshInterval() const = 0;
     virtual const InputState& input() const = 0;
+
+    // A separate help window (movable to another screen; remembers where it was). Keyboard
+    // focus stays with the main window. The user may also close it with its close button.
+    virtual void setHelp(const std::string& title, const std::vector<HelpSection>& sections) = 0;
+    virtual void showHelp(bool show) = 0;
+    virtual bool helpShown() const = 0;
 };
 
 std::string executableDirectory();

@@ -51,6 +51,14 @@ struct LineUniforms {
     float _pad0, _pad1;
 };
 
+enum RibbonBufferIndex { kRibbonBufVertices = 0, kRibbonBufUniforms = 1 };
+
+struct RibbonUniforms {
+    sc_float4x4 viewProj;   // camera-relative
+    float colorR, colorG, colorB;  // sRGB
+    float time;             // seconds, animates the chevrons
+};
+
 struct TonemapUniforms {
     float exposure;
     float bloomStrength;   // 0 = no bloom

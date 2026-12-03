@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "core/Math.h"
+#include "render/FlightPath.h"
 #include "render/View.h"
 
 namespace sc {
@@ -22,42 +23,67 @@ public:
     double fovY = 60.0 * kPi / 180.0;
     double smoothing = 10.0;  // 1/s; higher = snappier
 
-    void update(double dt);
     void snap() { current = goal; }
 
     void orbit(double dYaw, double dPitch);
     void zoom(double factor);                    // distance *= factor
     void pan(double right, double up);           // in units of the current distance
     void moveForward(double amount);             // along the view direction, keeps distance
-    void jumpTo(const State& s) { goal = s; flight_.active = false; }
+    void jumpTo(const State& s) { goal = s; cancelFlight(); }
 
-    // Animated flight to a star: the camera turns to face the target while it flies straight at it,
-    // stopping at distance. One motion, like a ship heading for the star. Ends orbiting the target.
-    // Any zoom, pan, orbit or jump cancels it.
-    // companions: distances (parsecs) from the target to nearby stars, e.g. a binary companion. A
-    // companion swings across the view fastest when the camera's distance to the target is about
-    // its separation, so the approach slows down around there rather than whipping it past.
-    // targetRadius: the destination's radius (parsecs); the approach also slows while its disk
-    // grows through a few to a few tens of pixels, where the point-to-sphere hand-over is seen.
+    // Fly to a star along a drawn route: the route is plotted (the camera turns to look down it),
+    // there is a pause, then the camera flies it like a ship: leaving along the current view,
+    // sweeping slowly through a turn of a few AU onto the star, speeding up and running straight
+    // in to `distance`. Ends orbiting the target.
+    // companions: distances (parsecs) from the target to nearby stars, e.g. a binary companion;
+    // the approach slows where each sweeps across the view (camera distance ~ its separation).
+    // targetRadius: the target's radius (parsecs); the approach also slows while its disk grows
+    // through a few to a few tens of pixels, where the point-to-sphere hand-over is seen.
+    // Any zoom, pan, orbit or jump cancels the flight.
     void flyTo(const DVec3& target, double distance, const std::vector<double>& companions = {},
                double targetRadius = 0.0);
-    bool flying() const { return flight_.active; }
+
+    // What a route display needs this frame (FlightRibbon).
+    struct RouteDisplay {
+        const FlightPath* path = nullptr;
+        double fromTau = 0;      // draw from here (the camera's position along the route)...
+        double toTau = 0;        // ...to here (grows while the route is being plotted)
+        float opacity = 0;       // fades in while plotting, out after arrival or cancel
+    };
+    RouteDisplay route() const;
+    int flightPhase() const { return int(flight_.phase); }
+    double flightClock() const { return flight_.t; }
+    void update(double dt);
+    bool flying() const { return flight_.phase != Phase::None; }
+    // Speed along the route (parsecs per second of display time); 0 except while flying it.
+    double speed() const { return flight_.phase == Phase::Fly ? flight_.speed : 0.0; }
+
+    // Zoom distance for exposure (auto-gain). While flying, the orbit distance is the distance to
+    // the destination, a jump from the user's zoom when the flight starts; this instead holds the
+    // zoom at the start through plotting and blends to the arrival distance along the flight.
+    double exposureDistance() const;
 
     DVec3 eye() const;
     DVec3 forward() const;  // unit, eye -> target
     View makeView(uint32_t width, uint32_t height, float pixelScale) const;
 
 private:
+    enum class Phase { None, Plot, Pause, Fly };
     struct Flight {
-        bool active = false;
-        double t = 0, duration = 1;
-        DVec3 star;                 // destination
-        DVec3 approach;             // unit vector, star -> start eye: the line we fly in along
-        double logD0 = 0, logD1 = 0;  // log distance to the star, start and end
-        DVec3 forward0, forward1;   // view direction at the start, and facing the star
-        double turnAngle = 0;       // radians between them
-        std::vector<double> time;   // cumulative approach time at log distances logD0 -> logD1
+        Phase phase = Phase::None;
+        double t = 0;                // seconds into the current phase
+        double flyDuration = 1;
+        FlightPath path;
+        DVec3 forward0;              // view direction when the flight was requested
+        double tau = 0;              // camera position along the route
+        double turnTau = 0;          // where the opening turn ends
+        double speed = 0;            // pc/s, last step
+        double zoom0 = 1, zoom1 = 1;  // exposure distance at departure and arrival
+        double progress = 0;         // eased flight progress 0..1
+        double routeOpacity = 0;     // displayed route opacity (fades after arrival)
     } flight_;
+    void cancelFlight();
+    void setPose(const DVec3& eye, const DVec3& forward, double targetDistance);
 };
 
 }  // namespace sc

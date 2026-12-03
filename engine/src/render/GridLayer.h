@@ -21,7 +21,8 @@ public:
 
     // zoomScale: the camera's working distance (orbit distance), which picks the ring scale.
     void draw(const View& view, double zoomScale, const data::StarCatalog& catalog,
-              const std::vector<uint32_t>& labelledStars, LineRenderer& lines, TextRenderer& text) const;
+              const std::vector<uint32_t>& labelledStars, const std::vector<float>& labelOpacity, LineRenderer& lines,
+              TextRenderer& text) const;
 
     // Extra code points used by grid text, for the font atlas.
     static std::vector<uint32_t> codepoints();

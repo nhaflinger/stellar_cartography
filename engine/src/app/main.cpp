@@ -22,6 +22,7 @@
 #include "render/Camera.h"
 #include "render/GridLayer.h"
 #include "render/LabelLayer.h"
+#include "render/FlightRibbon.h"
 #include "render/LineRenderer.h"
 #include "render/Picking.h"
 #include "render/ResolvedStars.h"
@@ -241,8 +242,10 @@ int run(const Options& opt) {
         codepoints.insert(codepoints.end(), extra.begin(), extra.end());
     }
     for (uint32_t cp : GridLayer::codepoints()) codepoints.push_back(cp);
+    for (uint32_t cp : hudCodepoints()) codepoints.push_back(cp);
     TextRenderer text(*device, outputFormat, platform::rasterizeFont("", 12.5f * window->contentScale(), codepoints));
     LineRenderer lines(*device, outputFormat);
+    FlightRibbon ribbon(*device, outputFormat);
     GridLayer grid;
 
     OrbitCamera camera;
@@ -284,8 +287,10 @@ int run(const Options& opt) {
     View lastView{};
     float lastGain = 0;
     double clockSeconds = 0;
+    double frameDt = 1.0 / 60.0;
     HudState hud;
-    hud.showHelp = opt.showHelp;
+    window->setHelp("Stellar Cartography — Controls", helpSections());
+    if (opt.showHelp) window->showHelp(true);
     std::puts("Press H in the window for controls.");
 
     using Clock = std::chrono::steady_clock;
@@ -304,7 +309,7 @@ int run(const Options& opt) {
         double dt = frameClock.tick(std::chrono::duration<double>(now.time_since_epoch()).count(),
                                     window->refreshInterval(), opt.vsync);
         static const bool frameLog = std::getenv("SC_FRAME_LOG") != nullptr;
-        if (frameLog) std::fprintf(stderr, "frame %d raw_ms %.3f dt_ms %.3f flying %d dist %.4g\n", frame, rawDt * 1000, dt * 1000, camera.flying(), camera.current.distance);
+        if (frameLog) std::fprintf(stderr, "frame %d raw_ms %.3f dt_ms %.3f flying %d dist %.4g phase %d t %.3f gain %.3f\n", frame, rawDt * 1000, dt * 1000, camera.flying(), camera.current.distance, camera.flightPhase(), camera.flightClock(), autoGain(camera.exposureDistance(), true));
 
         // ---- input -------------------------------------------------------------------
         // Scripted runs (--frames) ignore real input, so a stray scroll or click can't disturb them.
@@ -351,7 +356,7 @@ int run(const Options& opt) {
                               : labelLayer.mode == LabelMode::All ? LabelMode::Off
                                                                   : LabelMode::Names;
         if (in.pressed['f']) window->toggleFullscreen();
-        if (in.pressed['h']) hud.showHelp = !hud.showHelp;
+        if (in.pressed['h']) window->showHelp(!window->helpShown());
         // Selection: click picks a star (or clears), double-click or C flies to it.
         if (in.clicked && lastView.width > 0) {
             float px = in.clickX * lastView.pixelScale, py = in.clickY * lastView.pixelScale;
@@ -389,6 +394,7 @@ int run(const Options& opt) {
         }
         camera.update(dt);
         clockSeconds += dt;
+        frameDt = dt;
 
         // ---- render ------------------------------------------------------------------
         uint32_t w = window->pixelWidth(), h = window->pixelHeight();
@@ -396,7 +402,7 @@ int run(const Options& opt) {
         if (w != swapchain->width() || h != swapchain->height()) swapchain->resize(w, h);
 
         View view = camera.makeView(w, h, window->contentScale());
-        float gain = autoGain(camera.current.distance, autoGainOn);
+        float gain = autoGain(camera.exposureDistance(), autoGainOn);
         resolved.update(view, catalog, renderer.settings.saturation,
                         0.5f * renderer.settings.pointSizeMax * view.pixelScale);
         lastView = view;
@@ -424,6 +430,7 @@ int run(const Options& opt) {
             hud.starCount = renderer.starCount();
             hud.zoomDistancePc = camera.current.distance;
             hud.target = camera.current.target;
+            hud.speedPcPerSec = camera.speed();
             labelLayer.blocked = hudRegions(text, view, hud);
             if (selected != kNoStar) labelLayer.blocked.push_back(details.region(text, view, detailsInput(view)));
             for (const auto& e : resolved.entries()) {  // keep labels off resolved disks
@@ -432,10 +439,13 @@ int run(const Options& opt) {
                 if (e.diskPixels > 4.0f * view.pixelScale) labelLayer.blocked.push_back({p.x - r, p.y - r, p.x + r, p.y + r});
             }
             labelLayer.resolved = &resolved;
+            labelLayer.frameSeconds = frameDt;
             labelLayer.layout(view, renderer.settings, gain, text);
             lines.begin(view);
-            grid.draw(view, camera.current.distance, catalog, labelLayer.placedStars(), lines, text);
+            grid.draw(view, camera.current.distance, catalog, labelLayer.placedStars(), labelLayer.placedOpacity(), lines,
+                      text);
             lines.flush(c, target);
+            ribbon.draw(c, target, view, camera.route(), float(clockSeconds));
             if (selected != kNoStar) {
                 // Label the selected star's companions, so e.g. Sirius B reads as a real object
                 // when the camera passes it (it is otherwise as bright as Sirius at close range).

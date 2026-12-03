@@ -5,6 +5,8 @@
 
 #include "platform/Platform.h"
 
+#include <algorithm>
+#include <cstdlib>
 #include <cmath>
 
 using sc::platform::InputState;
@@ -159,7 +161,103 @@ public:
     }
     const InputState& input() const override { return input_; }
 
+    void setHelp(const std::string& title, const std::vector<HelpSection>& sections) override {
+        helpTitle_ = title;
+        helpSections_ = sections;
+        if (help_) buildHelp();
+    }
+    void showHelp(bool show) override {
+        if (show) {
+            if (!help_) buildHelp();
+            [help_ orderFront:nil];  // without taking keyboard focus from the main window
+        } else if (help_) {
+            [help_ orderOut:nil];
+        }
+    }
+    bool helpShown() const override { return help_ && help_.isVisible; }
+
 private:
+    // Help panel: dark, HUD colours, two columns (keys, action) per section.
+    void buildHelp() {
+        NSColor* (^rgb)(int, int, int) = ^(int r, int g, int b) {
+            return [NSColor colorWithSRGBRed:r / 255.0 green:g / 255.0 blue:b / 255.0 alpha:1];
+        };
+        NSFont* font = [NSFont systemFontOfSize:13];
+        NSFont* bold = [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold];
+        NSString* (^str)(const std::string&) = ^(const std::string& s) {
+            return [NSString stringWithUTF8String:s.c_str()];
+        };
+        CGFloat keyW = 0;
+        for (const auto& sec : helpSections_)
+            for (const auto& row : sec.rows)
+                keyW = std::max(keyW, [str(row.first) sizeWithAttributes:@{NSFontAttributeName : font}].width);
+
+        NSMutableParagraphStyle* para = [NSMutableParagraphStyle new];
+        para.tabStops = @[ [[NSTextTab alloc] initWithTextAlignment:NSTextAlignmentLeft location:keyW + 24 options:@{}] ];
+        para.headIndent = keyW + 24;
+        para.lineSpacing = 3;
+        NSMutableParagraphStyle* head = [NSMutableParagraphStyle new];
+        head.paragraphSpacingBefore = 12;
+        head.paragraphSpacing = 4;
+
+        NSMutableAttributedString* text = [NSMutableAttributedString new];
+        auto append = [&](NSString* s, NSDictionary* attrs) {
+            [text appendAttributedString:[[NSAttributedString alloc] initWithString:s attributes:attrs]];
+        };
+        bool first = true;
+        for (const auto& sec : helpSections_) {
+            NSMutableParagraphStyle* h = [head mutableCopy];
+            if (first) h.paragraphSpacingBefore = 0;
+            first = false;
+            append([str(sec.title) stringByAppendingString:@"\n"],
+                   @{NSFontAttributeName : bold, NSForegroundColorAttributeName : rgb(255, 186, 110),
+                     NSKernAttributeName : @1.0, NSParagraphStyleAttributeName : h});
+            for (const auto& row : sec.rows) {
+                append(str(row.first), @{NSFontAttributeName : font, NSForegroundColorAttributeName : rgb(255, 205, 140),
+                                         NSParagraphStyleAttributeName : para});
+                append([@"\t" stringByAppendingString:[str(row.second) stringByAppendingString:@"\n"]],
+                       @{NSFontAttributeName : font, NSForegroundColorAttributeName : rgb(205, 220, 245),
+                         NSParagraphStyleAttributeName : para});
+            }
+        }
+        if (text.length > 0) [text deleteCharactersInRange:NSMakeRange(text.length - 1, 1)];
+
+        NSTextField* label = [NSTextField labelWithAttributedString:text];
+        label.selectable = NO;
+        NSSize size = label.fittingSize;
+        const CGFloat pad = 20;
+        NSRect frame = NSMakeRect(0, 0, size.width + 2 * pad, size.height + 2 * pad);
+        if (!help_) {
+            help_ = [[NSPanel alloc] initWithContentRect:frame
+                                               styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                                                         NSWindowStyleMaskUtilityWindow
+                                                 backing:NSBackingStoreBuffered
+                                                   defer:NO];
+            help_.releasedWhenClosed = NO;   // the close button just hides it
+            help_.hidesOnDeactivate = NO;
+            help_.floatingPanel = NO;        // an ordinary window: can sit behind, or on another screen
+            help_.becomesKeyOnlyIfNeeded = YES;
+            help_.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+            help_.backgroundColor = rgb(10, 17, 33);
+            [help_ center];
+            [help_ setFrameAutosaveName:@"StellarCartographyHelp"];  // reopen where it was left
+        } else {
+            [help_ setContentSize:frame.size];
+        }
+        help_.title = str(helpTitle_);
+        NSView* content = [[NSView alloc] initWithFrame:frame];
+        label.frameOrigin = NSMakePoint(pad, pad);
+        [content addSubview:label];
+        help_.contentView = content;
+        if (const char* png = std::getenv("SC_HELP_PNG")) {  // testing: render the panel's contents
+            content.wantsLayer = YES;
+            content.layer.backgroundColor = help_.backgroundColor.CGColor;
+            NSBitmapImageRep* rep = [content bitmapImageRepForCachingDisplayInRect:content.bounds];
+            [content cacheDisplayInRect:content.bounds toBitmapImageRep:rep];
+            [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:str(png) atomically:YES];
+        }
+    }
+
     void updateScale() { view_.layer.contentsScale = window_.backingScaleFactor; }
 
     void buildMenu(const std::string& title) {
@@ -176,6 +274,9 @@ private:
     NSWindow* window_;
     SCView* view_;
     SCDelegate* delegate_;
+    NSPanel* help_ = nil;
+    std::string helpTitle_ = "Controls";
+    std::vector<HelpSection> helpSections_;
     InputState input_;
     bool closeRequested_ = false;
 };

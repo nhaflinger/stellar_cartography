@@ -23,6 +23,8 @@ add_executable(stellar
     src/render/GridLayer.cpp
     src/render/LabelLayer.cpp
     src/render/LineRenderer.cpp
+    src/render/FlightPath.cpp
+    src/render/FlightRibbon.cpp
     src/render/Picking.cpp
     src/render/ResolvedStars.cpp
     src/render/StarRenderer.cpp
@@ -52,6 +54,7 @@ if(APPLE)
     set(SHADER_SOURCES
         ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Stars.metal
         ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Surface.metal
+        ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Ribbon.metal
         ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Text.metal
         ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Lines.metal
         ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Post.metal)
