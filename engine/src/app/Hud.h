@@ -27,6 +27,7 @@ struct HudState {
     double zoomDistancePc = 0.0;  // camera distance from the orbit target
     DVec3 target;                 // orbit target, parsecs
     double speedPcPerSec = 0.0;   // fly-to speed; shown while > 0
+    bool reticleTravel = true;    // travel style: reticle approach, or the plotted route
 };
 
 // Non-ASCII characters the HUD draws (the speed readout's scientific notation).

@@ -44,6 +44,36 @@ public:
     void flyTo(const DVec3& target, double distance, const std::vector<DVec3>& landmarks = {},
                double targetRadius = 0.0, const DVec3* flyby = nullptr);
 
+    // Reticle approach (the default travel style; flyTo above is the "route" style). Modelled on
+    // the stellar cartography room in Star Trek Generations, where the display puts a reticle on
+    // a region, seems to zoom in on it, then puts a reticle on the destination and zooms again.
+    // Two stages, each a lock-on then a dive:
+    //   Align   only if the star is off screen or near the edge: turn to centre it.
+    //   Lock 1  a wide sight closes on the region around the star: its system (regionRadius,
+    //           the companions' extent) or, for a lone star, a region sized so the two dives
+    //           are about equal in log distance.
+    //   Dive 1  in until that region fills most of the view.
+    //   Lock 2  a tight sight closes on the star itself.
+    //   Dive 2  in to `distance`, centring the star at the end; ends orbiting it like flyTo.
+    // Each dive translates straight down the line of sight with the view held fixed, so the star
+    // stays under the sight and the field streams out around it: a translation that reads as a
+    // zoom. Distance falls exponentially (steady in log distance, eased at both ends). Stage 1
+    // is skipped when the camera is already inside or close to the region.
+    // Any zoom, pan, orbit or jump cancels it.
+    void approach(const DVec3& target, double distance, double regionRadius = 0.0);
+
+    // What the reticle overlay needs this frame.
+    struct ReticleDisplay {
+        DVec3 star;
+        int stage = 2;            // 1 = the region, 2 = the star
+        int stages = 2;           // 1 when the region stage was skipped
+        double regionRadius = 0;  // stage 1: the region's radius (pc)
+        float lock = 0;           // this stage's lock-on animation 0..1 (0 while aligning)
+        float dive = 0;           // this stage's eased dive progress 0..1
+        float opacity = 0;        // 0 = not shown; fades after arrival or cancel
+    };
+    ReticleDisplay reticle() const;
+
     // What a route display needs this frame (FlightRibbon).
     struct RouteDisplay {
         const FlightPath* path = nullptr;
@@ -57,7 +87,9 @@ public:
     void update(double dt);
     bool flying() const { return flight_.phase != Phase::None; }
     // Speed along the route (parsecs per second of display time); 0 except while flying it.
-    double speed() const { return flight_.phase == Phase::Fly ? flight_.speed : 0.0; }
+    double speed() const {
+        return flight_.phase == Phase::Fly || flight_.phase == Phase::Dive ? flight_.speed : 0.0;
+    }
 
     // Zoom distance for exposure (auto-gain). While flying, the orbit distance is the distance to
     // the destination, a jump from the user's zoom when the flight starts; this instead holds the
@@ -69,7 +101,7 @@ public:
     View makeView(uint32_t width, uint32_t height, float pixelScale) const;
 
 private:
-    enum class Phase { None, Plot, Pause, Fly };
+    enum class Phase { None, Plot, Pause, Fly, Align, Lock, Dive };
     struct Flight {
         Phase phase = Phase::None;
         double t = 0;                // seconds into the current phase
@@ -82,7 +114,16 @@ private:
         double zoom0 = 1, zoom1 = 1;  // exposure distance at departure and arrival
         double progress = 0;         // eased flight progress 0..1
         double routeOpacity = 0;     // displayed route opacity (fades after arrival)
+        // Reticle approach.
+        DVec3 star, eye0, look0;     // destination; where this stage starts and the view direction
+        double Dstart = 1;           // distance to the star when the approach began
+        double D0 = 1, D1 = 1;       // this stage's dive: from D0 to D1
+        double stop = 1, regionRadius = 0, regionEnd = 0;  // final distance; stage 1 region, where its dive ends
+        int stage = 2, stages = 2;
+        double alignDuration = 0, diveDuration = 1;
+        double reticleOpacity = 0;
     } flight_;
+    void updateApproach(double dt);
     void cancelFlight();
     void setPose(const DVec3& eye, const DVec3& forward, double targetDistance);
 };

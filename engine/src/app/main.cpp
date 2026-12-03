@@ -14,11 +14,14 @@
 #include <vector>
 
 #include "app/Hud.h"
+#include "app/Reticle.h"
 #include "app/StarDetails.h"
+#include "app/SystemPanel.h"
 #include "app/StarSearch.h"
 #include "core/FrameClock.h"
 #include "data/Labels.h"
 #include "data/StarCatalog.h"
+#include "data/StarExtras.h"
 #include "data/StarInfo.h"
 #include "platform/Platform.h"
 #include "render/Camera.h"
@@ -57,6 +60,7 @@ struct Options {
     float clickX = -1, clickY = -1;  // testing: simulate a click here (points) on frame 3
     bool doubleClick = false;
     std::string flyTo;           // testing: fly to this star from the start view on frame 3
+    bool routeTravel = false;    // start with the plotted-route travel style (T toggles)
     std::string find;            // testing: run a star-browser search (results logged with SC_FRAME_LOG)
     std::vector<std::pair<int, char>> keys;  // testing: key presses "g@10,v@20" (key at frame)
 };
@@ -136,7 +140,8 @@ void drawSelectionMarker(TextRenderer& text, const View& view, const DVec3& worl
 void printUsage() {
     std::puts(
         "usage: stellar [--data FILE.scst] [--view sol|local|top|sun] [--fullscreen] [--no-vsync] [--show-help]\n"
-        "               [--select STAR] [--goto STAR] [--frames N] [--screenshot FILE.png]");
+        "               [--select STAR] [--goto STAR] [--fly STAR] [--travel reticle|route]\n"
+        "               [--frames N] [--screenshot FILE.png]");
 }
 
 Options parseArgs(int argc, char** argv) {
@@ -157,6 +162,11 @@ Options parseArgs(int argc, char** argv) {
         else if (a == "--zoom") o.zoom = std::stod(next());
         else if (a == "--select") o.select = next();
         else if (a == "--fly") { o.flyTo = next(); }
+        else if (a == "--travel") {
+            std::string v = next();
+            if (v != "route" && v != "reticle") { printUsage(); std::exit(2); }
+            o.routeTravel = v == "route";
+        }
         else if (a == "--find") { o.find = next(); }
         else if (a == "--keys") {
             std::string list = next();
@@ -254,7 +264,11 @@ int run(const Options& opt) {
         if (!starInfo.empty()) std::fprintf(stderr, "warning: stars.info.tsv does not match the catalogue; ignored\n");
         starInfo.clear();
     }
+    // Optional enrichment (sc-pipeline enrich): SIMBAD facts, planets, double stars.
+    data::StarExtras extras;
+    extras.load(opt.dataPath.substr(0, opt.dataPath.find_last_of('/') + 1), catalog.stars.size());
     StarDetailsPanel details(catalog);
+    SystemPanel systemPanel;
     auto codepoints = labelLayer.codepoints();
     {
         std::set<uint32_t> extra;
@@ -267,6 +281,18 @@ int run(const Options& opt) {
             addAll(s.spectralType);
         }
         for (uint32_t cp : StarDetailsPanel::codepoints()) extra.insert(cp);
+        for (uint32_t cp : SystemPanel::codepoints()) extra.insert(cp);
+        for (const auto& p : extras.planets()) {
+            addAll(p.name);
+            addAll(p.host);
+        }
+        for (uint32_t i = 0; i < catalog.stars.size(); ++i)
+            if (const auto* sb = extras.simbad(i)) {
+                for (const auto& n : sb->names) addAll(n);
+                for (const auto& a : sb->aliases) addAll(a);
+                addAll(sb->spType);
+                addAll(sb->otypeLabel);
+            }
         codepoints.insert(codepoints.end(), extra.begin(), extra.end());
     }
     for (uint32_t cp : GridLayer::codepoints()) codepoints.push_back(cp);
@@ -284,6 +310,7 @@ int run(const Options& opt) {
     bool autoGainOn = true;
     ResolvedStars resolved;
     uint32_t selected = kNoStar;
+    uint32_t lastApproach = kNoStar;  // destination of the last reticle approach
     uint32_t companionsFor = kNoStar;  // selection the companion list below was built for
     std::vector<uint32_t> companions;
     if (!opt.select.empty()) {
@@ -337,7 +364,32 @@ int run(const Options& opt) {
         showBrowserResults(opt.find);
     }
 
+    bool reticleTravel = !opt.routeTravel;
+    double approachStart = 0;  // distance to the star when the reticle approach began
+    std::string regionName, regionDetail;  // the approach's first-stage readout
     auto flyToStar = [&](uint32_t i) {
+        if (reticleTravel) {
+            approachStart = length(starPos(i) - camera.eye());
+            lastApproach = i;
+            // Stage 1 frames the star's system: its companions' extent, named after the system's
+            // brightest member. A lone star gets a region sized by the camera (radius 0).
+            const auto members = companionsOf(catalog, i);
+            double extent = 0;
+            uint32_t brightest = i;
+            for (uint32_t j : members) {
+                extent = std::max(extent, length(starPos(j) - starPos(i)));
+                if (catalog.stars[j].absMag < catalog.stars[brightest].absMag) brightest = j;
+            }
+            const size_t nPlanets = extras.planetsOf(i).size() + ((catalog.stars[i].flags & data::StarFlag::Sun) ? solarSystemPlanets().size() : 0);
+            auto nameOf = [&](uint32_t k) { return starDisplayName(k < starInfo.size() ? &starInfo[k] : nullptr, k); };
+            regionDetail.clear();
+            if (!members.empty()) regionDetail = std::to_string(members.size() + 1) + " stars";
+            if (nPlanets)
+                regionDetail += (regionDetail.empty() ? "" : "  ·  ") + std::to_string(nPlanets) + (nPlanets == 1 ? " planet" : " planets");
+            regionName = nameOf(brightest) + (members.empty() && !nPlanets ? " vicinity" : " system");
+            camera.approach(starPos(i), approachDistance(catalog, i), extent > 0 ? extent * 1.15 : 0.0);
+            return;
+        }
         double radius = i < catalog.physics.size() ? double(catalog.physics[i].radiusRsun) * data::kSolarRadiusPc : 0.0;
         // Landmarks to take in on the approach: the rest of the destination's system.
         std::vector<DVec3> landmarks;
@@ -363,7 +415,16 @@ int run(const Options& opt) {
         d.record = &catalog.stars[selected];
         d.physics = selected < catalog.physics.size() ? &catalog.physics[selected] : nullptr;
         d.info = selected < starInfo.size() ? &starInfo[selected] : nullptr;
+        d.simbad = extras.simbad(selected);
         d.eye = v.eye;
+        return d;
+    };
+    auto systemInput = [&]() {
+        SystemPanelInput d;
+        d.index = selected;
+        d.catalog = &catalog;
+        d.info = &starInfo;
+        d.extras = &extras;
         return d;
     };
     View lastView{};
@@ -440,14 +501,16 @@ int run(const Options& opt) {
                               : labelLayer.mode == LabelMode::All ? LabelMode::Off
                                                                   : LabelMode::Names;
         if (in.pressed['f']) window->toggleFullscreen();
+        if (in.pressed['t']) reticleTravel = !reticleTravel;
         if (in.pressed['h']) window->showHelp(!window->helpShown());
         // Selection: click picks a star (or clears), double-click or C flies to it.
         if (in.clicked && lastView.width > 0) {
             float px = in.clickX * lastView.pixelScale, py = in.clickY * lastView.pixelScale;
             bool onPanel = false;
             if (selected != kNoStar) {
-                ScreenRect r = details.region(text, lastView, detailsInput(lastView));
-                onPanel = px >= r.x0 && px <= r.x1 && py >= r.y0 && py <= r.y1;
+                for (ScreenRect r : {details.region(text, lastView, detailsInput(lastView)),
+                                     systemPanel.region(text, lastView, systemInput())})
+                    onPanel |= px >= r.x0 && px <= r.x1 && py >= r.y0 && py <= r.y1;
             }
             if (!onPanel) {
                 uint32_t hit = pickStar(lastView, catalog, renderer.settings, lastGain, resolved, px, py);
@@ -526,9 +589,14 @@ int run(const Options& opt) {
             hud.zoomDistancePc = camera.current.distance;
             hud.target = camera.current.target;
             hud.speedPcPerSec = camera.speed();
+            hud.reticleTravel = reticleTravel;
             hud.refreshHz = opt.vsync && window->refreshInterval() > 0 ? float(1.0 / window->refreshInterval()) : 0.0f;
             labelLayer.blocked = hudRegions(text, view, hud);
-            if (selected != kNoStar) labelLayer.blocked.push_back(details.region(text, view, detailsInput(view)));
+            if (selected != kNoStar) {
+                labelLayer.blocked.push_back(details.region(text, view, detailsInput(view)));
+                if (ScreenRect r = systemPanel.region(text, view, systemInput()); r.x1 > r.x0)
+                    labelLayer.blocked.push_back(r);
+            }
             for (const auto& e : resolved.entries()) {  // keep labels off resolved disks
                 ScreenPoint p = projectToScreen(view, view.eye + e.rel, 1.0f);
                 float r = e.diskPixels * 0.92f;
@@ -568,6 +636,23 @@ int run(const Options& opt) {
                 }
                 labelCompanions(companions, selected);
             }
+            // The reticle (reticle travel): its box and readout keep star labels away.
+            const auto ret = camera.reticle();
+            ReticleInput reticleIn;
+            if (ret.opacity > 0) {
+                // The reticle's star: the destination (the selection may have moved on).
+                uint32_t dest = kNoStar;
+                for (uint32_t k : {selected, lastApproach})
+                    if (k != kNoStar && length(starPos(k) - ret.star) < 1e-9) dest = k;
+                reticleIn.state = ret;
+                reticleIn.name = dest != kNoStar ? starDisplayName(dest < starInfo.size() ? &starInfo[dest] : nullptr, dest) : "";
+                reticleIn.regionName = regionName;
+                reticleIn.regionDetail = regionDetail;
+                reticleIn.distancePc = length(ret.star - view.eye);
+                reticleIn.startDistancePc = approachStart;
+                reticleIn.diskPixels = dest != kNoStar ? resolved.diskPixels(dest) : 0.0f;
+                if (ScreenRect r = drawReticle(nullptr, text, view, reticleIn); r.x1 > r.x0) labelLayer.blocked.push_back(r);
+            }
             labelLayer.resolved = &resolved;
             labelLayer.frameSeconds = frameDt;
             labelLayer.layout(view, renderer.settings, gain, text);
@@ -592,10 +677,13 @@ int run(const Options& opt) {
             grid.draw(view, gridScale, catalog, dropStars, dropOpacity, lines, text);
             lines.flush(c, target);
             ribbon.draw(c, target, view, camera.route(), float(clockSeconds));
+            if (ret.opacity > 0) drawReticle(&text, text, view, reticleIn);
             if (selected != kNoStar) {
-                drawSelectionMarker(text, view, starPos(selected),
+                if (ret.opacity <= 0 || length(starPos(selected) - ret.star) > 1e-9)  // the reticle replaces it
+                    drawSelectionMarker(text, view, starPos(selected),
                                     std::max(resolved.diskPixels(selected), 3.0f * view.pixelScale));
                 details.draw(text, view, detailsInput(view));
+                systemPanel.draw(text, view, systemInput());
             }
             drawHud(text, view, hud);
             text.flush(c, target);

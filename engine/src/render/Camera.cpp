@@ -26,6 +26,9 @@ constexpr double kPlotSeconds = 2.5;   // route draws itself, the opening turn f
 constexpr double kPauseSeconds = 1.0;  // then holds before departure
 constexpr double kTurnRadius = 2.0 / 206264.8;  // opening turn: 2 AU, in parsecs
 constexpr double kFadeSeconds = 1.2;   // route fades after arrival
+// Reticle approach (see OrbitCamera::approach).
+constexpr double kLockSeconds = 1.3;   // the sight closes in, flashes, holds (each stage)
+constexpr double kReticleFadeSeconds = 0.8;
 
 static DVec3 slerp(const DVec3& a, const DVec3& b, double t) {
     double angle = std::acos(std::clamp(dot(a, b), -1.0, 1.0));
@@ -105,6 +108,7 @@ void OrbitCamera::flyTo(const DVec3& star, double distance, const std::vector<DV
     // Sirius (flyby of Sirius B), the 12 s cap for alpha Centauri (flyby of Toliman, Proxima). At the cap, the whole
     // flight is compressed (cruise goes faster), not just the slow parts.
     f.flyDuration = std::clamp(1.5 + 0.12 * f.path.totalTw(), 3.0, 12.0);
+    f.reticleOpacity = 0;  // no reticle in this style
     if (std::getenv("SC_FRAME_LOG"))
         std::fprintf(stderr,
                      "route: %s length %.4g pc, turn %.3g AU (tau %.2f), tau %.3f, cruise %.3f, weighted %.3f, fly %.2f s, "
@@ -112,6 +116,124 @@ void OrbitCamera::flyTo(const DVec3& star, double distance, const std::vector<DV
                      f.path.fliesBy() ? "(flyby)" : "", f.path.samples().back().s, f.path.turnLength() * 206264.8, f.turnTau, f.path.totalTau(),
                      f.path.cruiseTau(), f.path.totalTw(), f.flyDuration, f.path.samples().size());
     goal = current;
+}
+
+namespace {
+// Dive time from how many e-folds of distance a stage crosses.
+double diveSeconds(double from, double to) { return std::clamp(1.2 + 0.26 * std::abs(std::log(from / to)), 2.0, 5.0); }
+}  // namespace
+
+void OrbitCamera::approach(const DVec3& star, double distance, double regionRadius) {
+    Flight& f = flight_;
+    const double zoom0 = exposureDistance();
+    const DVec3 eye0 = eye();
+    const DVec3 fwd0 = forward();
+    const double D0 = length(star - eye0);
+    if (D0 <= 0) return;
+    const DVec3 toStar = (star - eye0) / D0;
+    f.star = star;
+    f.eye0 = eye0;
+    f.forward0 = fwd0;
+    f.Dstart = D0;
+    f.stop = std::clamp(distance, kMinDistance, kMaxDistance);
+    // Stage 1 ends with the region filling ~75% of the view's half-height. Without a system,
+    // pick the end distance halfway (in log) between here and the star, and size the region to it.
+    const double frame = std::tan(0.75 * 0.5 * fovY);
+    double end = regionRadius > 0 ? regionRadius / frame : std::sqrt(D0 * f.stop);
+    f.regionRadius = regionRadius > 0 ? regionRadius : end * frame;
+    f.regionEnd = end;
+    f.stages = end < 0.4 * D0 && end > 30.0 * f.stop ? 2 : 1;
+    f.stage = 3 - f.stages;
+    f.D0 = D0;
+    f.D1 = f.stages == 2 ? end : f.stop;
+    // Lock on where the star already is if it is comfortably on screen (within 80% of the
+    // vertical half-FOV of the centre); otherwise turn to centre it first, longer for a bigger turn.
+    const double angle = std::acos(std::clamp(dot(fwd0, toStar), -1.0, 1.0));
+    const bool onScreen = angle < 0.8 * 0.5 * fovY;
+    f.alignDuration = onScreen ? 0.0 : 0.6 + 0.9 * angle / kPi;
+    f.look0 = onScreen ? fwd0 : toStar;
+    f.diveDuration = diveSeconds(f.D0, f.D1);
+    f.phase = onScreen ? Phase::Lock : Phase::Align;
+    f.t = 0;
+    f.speed = 0;
+    f.zoom0 = zoom0;
+    f.zoom1 = f.stop;
+    f.progress = 0;
+    f.routeOpacity = 0;  // no route in this style
+    if (std::getenv("SC_FRAME_LOG"))
+        std::fprintf(stderr, "approach: %.4g pc -> %.4g pc, %d stage(s), region %.4g pc (%s) ends at %.4g pc, off-centre %.1f deg (align %.2f s)\n",
+                     D0, f.stop, f.stages, f.regionRadius, regionRadius > 0 ? "system" : "sized", end, angle * 180 / kPi,
+                     f.alignDuration);
+    goal = current;
+}
+
+OrbitCamera::ReticleDisplay OrbitCamera::reticle() const {
+    ReticleDisplay r;
+    const Flight& f = flight_;
+    if (f.reticleOpacity <= 0) return r;
+    r.star = f.star;
+    r.stage = f.stage;
+    r.stages = f.stages;
+    r.regionRadius = f.regionRadius;
+    r.opacity = float(f.reticleOpacity);
+    r.lock = f.phase == Phase::Align ? 0.0f : f.phase == Phase::Lock ? float(std::min(f.t / kLockSeconds, 1.0)) : 1.0f;
+    if (f.phase == Phase::Dive) r.dive = float(std::min(f.t / f.diveDuration, 1.0));
+    else r.dive = f.phase == Phase::None ? 1.0f : 0.0f;
+    if (f.phase == Phase::Dive) {  // eased, as the camera moves
+        double x = r.dive;
+        r.dive = float(x * x * x * (x * (6.0 * x - 15.0) + 10.0));
+    }
+    return r;
+}
+
+void OrbitCamera::updateApproach(double dt) {
+    Flight& f = flight_;
+    switch (f.phase) {
+        case Phase::Align: {
+            double x = smoothstep(0.0, f.alignDuration, f.t);
+            setPose(f.eye0, slerp(f.forward0, f.look0, x), f.D0);
+            if (f.t >= f.alignDuration) f.phase = Phase::Lock, f.t = 0;
+            break;
+        }
+        case Phase::Lock:
+            f.reticleOpacity = std::min(1.0, f.reticleOpacity + dt / 0.2);
+            setPose(f.eye0, f.look0, f.D0);
+            if (f.t >= kLockSeconds) f.phase = Phase::Dive, f.t = 0;
+            break;
+        case Phase::Dive: {
+            // Steady in log distance, eased (smootherstep) so it starts and ends gently.
+            double x = std::min(f.t / f.diveDuration, 1.0);
+            double p = x * x * x * (x * (6.0 * x - 15.0) + 10.0);
+            const double D = std::exp(std::lerp(std::log(f.D0), std::log(f.D1), p));
+            // Overall progress (exposure blend): how far along in log distance the whole trip is.
+            f.progress = std::clamp(std::log(f.Dstart / D) / std::log(f.Dstart / f.stop), 0.0, 1.0);
+            const DVec3 toStar = normalize(f.star - f.eye0);
+            const DVec3 eye = f.star - toStar * D;
+            if (dt > 0) f.speed = length(eye - this->eye()) / dt;
+            // Hold the view (the star stays under the sight); on the last dive, centre it late.
+            const bool last = f.stage == 2;
+            DVec3 look = last ? slerp(f.look0, toStar, smoothstep(0.55, 1.0, p)) : f.look0;
+            setPose(eye, look, D);
+            if (x >= 1.0) {
+                if (!last) {  // region reached: lock on the star from here
+                    f.stage = 2;
+                    f.phase = Phase::Lock;
+                    f.t = 0;
+                    f.eye0 = eye;
+                    f.D0 = D;
+                    f.D1 = f.stop;
+                    f.diveDuration = diveSeconds(f.D0, f.D1);
+                    f.speed = 0;
+                } else {
+                    f.phase = Phase::None;
+                    setPose(eye, toStar, D);
+                    current.target = goal.target = f.star;
+                }
+            }
+            break;
+        }
+        default: break;
+    }
 }
 
 void OrbitCamera::cancelFlight() {
@@ -153,6 +275,11 @@ OrbitCamera::RouteDisplay OrbitCamera::route() const {
 
 void OrbitCamera::update(double dt) {
     Flight& f = flight_;
+    if (f.phase == Phase::Align || f.phase == Phase::Lock || f.phase == Phase::Dive) {
+        f.t += dt;
+        updateApproach(dt);
+        return;
+    }
     if (f.phase != Phase::None) {
         f.t += dt;
         const DVec3 start = f.path.samples().front().pos;
@@ -202,11 +329,12 @@ void OrbitCamera::update(double dt) {
                 }
                 break;
             }
-            case Phase::None: break;
+            default: break;  // None; the reticle phases are handled in updateApproach
         }
         return;
     }
     if (f.routeOpacity > 0) f.routeOpacity = std::max(0.0, f.routeOpacity - dt / kFadeSeconds);
+    if (f.reticleOpacity > 0) f.reticleOpacity = std::max(0.0, f.reticleOpacity - dt / kReticleFadeSeconds);
 
     double t = 1.0 - std::exp(-smoothing * dt);
     current.target = lerp(current.target, goal.target, t);
@@ -243,7 +371,7 @@ void OrbitCamera::moveForward(double amount) {
 double OrbitCamera::exposureDistance() const {
     const Flight& f = flight_;
     if (f.phase == Phase::None) return current.distance;
-    double x = f.phase == Phase::Fly ? f.progress : 0.0;
+    double x = f.phase == Phase::Fly || f.phase == Phase::Dive ? f.progress : 0.0;
     return std::exp(std::lerp(std::log(f.zoom0), std::log(f.zoom1), x));
 }
 

@@ -8,9 +8,12 @@
 #include <cstdio>
 #include <unordered_map>
 
+#include "app/PanelFormat.h"
 #include "text/FontAtlas.h"
 
 namespace sc {
+
+using namespace panel;
 
 namespace {
 
@@ -192,86 +195,6 @@ const char* kindExplanation(Kind k) {
 }
 
 // Rough main-sequence mass from luminosity (piecewise mass-luminosity relation), solar units.
-float massFromLuminosity(float L) {
-    if (L < 0.033f) return std::pow(L / 0.23f, 1.0f / 2.3f);
-    if (L < 16.0f) return std::pow(L, 0.25f);
-    if (L < 1.4f * std::pow(55.0f, 3.5f)) return std::pow(L / 1.4f, 1.0f / 3.5f);
-    return L / 32000.0f;
-}
-
-// ---- formatting ----------------------------------------------------------------------------
-
-std::string withCommas(long long n) {
-    std::string s = std::to_string(std::llabs(n));
-    for (int i = int(s.size()) - 3; i > 0; i -= 3) s.insert(size_t(i), ",");
-    return n < 0 ? "-" + s : s;
-}
-
-// Three significant figures, without exponents in the everyday range.
-std::string sig3(double x) {
-    char b[48];
-    double a = std::fabs(x);
-    if (a >= 1000) {
-        double p = std::pow(10.0, std::floor(std::log10(a)) - 2);
-        return withCommas((long long)std::llround(std::round(x / p) * p));
-    }
-    if (a >= 100) std::snprintf(b, sizeof b, "%.0f", x);
-    else if (a >= 10) std::snprintf(b, sizeof b, "%.1f", x);
-    else if (a >= 0.01 || a == 0) std::snprintf(b, sizeof b, "%.3g", x);
-    else std::snprintf(b, sizeof b, "%.2e", x);
-    return b;
-}
-
-std::string formatDistance(double pc) {
-    char b[80];
-    double au = pc * 206264.806;
-    if (pc >= 0.05) std::snprintf(b, sizeof b, "%s pc  ·  %s ly", sig3(pc).c_str(), sig3(pc * 3.261563777).c_str());
-    else if (au >= 0.05) std::snprintf(b, sizeof b, "%s AU", sig3(au).c_str());
-    else std::snprintf(b, sizeof b, "%s km", sig3(au * 1.495978707e8).c_str());
-    return b;
-}
-
-std::string formatYears(double gyr) {
-    char b[48];
-    if (gyr >= 1) std::snprintf(b, sizeof b, "~%s billion years", sig3(gyr > 10 ? std::round(gyr) : gyr).c_str());
-    else std::snprintf(b, sizeof b, "~%s million years", sig3(gyr * 1000).c_str());
-    return b;
-}
-
-std::vector<std::string> wrap(const TextRenderer& text, const std::string& s, float maxWidth) {
-    std::vector<std::string> lines;
-    std::string cur;
-    size_t i = 0;
-    while (i < s.size()) {
-        size_t sp = s.find(' ', i);
-        std::string word = s.substr(i, sp == std::string::npos ? std::string::npos : sp - i);
-        i = sp == std::string::npos ? s.size() : sp + 1;
-        std::string trial = cur.empty() ? word : cur + " " + word;
-        if (!cur.empty() && text.measure(trial) > maxWidth) {
-            lines.push_back(cur);
-            cur = word;
-        } else {
-            cur = trial;
-        }
-    }
-    if (!cur.empty()) lines.push_back(cur);
-    return lines;
-}
-
-// ---- colours (match the HUD) ---------------------------------------------------------------
-
-const Rgba8 kPanel{6, 12, 26, 236};
-const Rgba8 kPlot{2, 6, 14, 255};
-const Rgba8 kRule{70, 110, 180, 160};
-const Rgba8 kHeading{255, 186, 110, 255};
-const Rgba8 kKey{150, 175, 215, 255};
-const Rgba8 kValue{225, 233, 248, 255};
-const Rgba8 kBody{175, 192, 222, 255};
-const Rgba8 kKind{255, 225, 185, 255};
-const Rgba8 kAxis{120, 145, 190, 255};
-const Rgba8 kRegion{105, 130, 175, 200};
-const Rgba8 kCross{255, 186, 110, 90};
-
 }  // namespace
 
 // ---- classification ----------------------------------------------------------------------------
@@ -429,18 +352,52 @@ ScreenRect StarDetailsPanel::layout(TextRenderer* out, const TextRenderer& text,
     if (rec.flags & data::StarFlag::Sun) title = "Sol (the Sun)";
     put(title, xl, kHeading);
     y += line;
-    std::string ids;
+    std::vector<std::string> ids;
+    std::vector<std::string> idKeys;  // "HD 48915A" and "HD 48915" are one entry
     auto addId = [&](const std::string& id) {
         if (id.empty() || id == title) return;
-        ids += (ids.empty() ? "" : "  ·  ") + id;
+        std::string key = id;
+        while (!key.empty() && std::isupper((unsigned char)key.back()) && key.size() > 1 &&
+               std::isdigit((unsigned char)key[key.size() - 2]))
+            key.pop_back();
+        if (std::find(idKeys.begin(), idKeys.end(), key) != idKeys.end()) return;
+        idKeys.push_back(key);
+        ids.push_back(id);
     };
     if (info) {
         if (!info->name.empty()) addId(info->designation);
+    }
+    if (in.simbad) {
+        // Other proper names, then the readable catalogue identifiers SIMBAD lists (its Bayer
+        // forms like "* alf Cen" duplicate the designation above, so they are left out).
+        for (const auto& n : in.simbad->names)
+            if (!info || n != info->name) addId(n);
+        int nCat = 0;
+        for (const auto& a : in.simbad->aliases) {
+            if (a.rfind("NAME ", 0) == 0 || a.rfind("* ", 0) == 0 || a.rfind("V* ", 0) == 0 || a.rfind("TIC ", 0) == 0 ||
+                a.rfind("2MASS", 0) == 0 || a.rfind("WDS ", 0) == 0)
+                continue;
+            if (nCat++ < 7) addId(a);
+        }
+    } else if (info) {
         if (info->hip) addId("HIP " + std::to_string(info->hip));
         if (info->hd) addId("HD " + std::to_string(info->hd));
     }
     if (!ids.empty()) {
-        put(ids, xl, kKey);
+        // Wrap between identifiers, never inside one ("HR 2491").
+        const std::string sep = "  ·  ";
+        std::string cur;
+        for (const auto& id : ids) {
+            std::string trial = cur.empty() ? id : cur + sep + id;
+            if (!cur.empty() && text.measure(trial) > xr - xl) {
+                put(cur, xl, kKey);
+                y += line;
+                cur = id;
+            } else {
+                cur = trial;
+            }
+        }
+        put(cur, xl, kKey);
         y += line;
     }
     if (info && !info->constellation.empty()) {
@@ -452,6 +409,11 @@ ScreenRect StarDetailsPanel::layout(TextRenderer* out, const TextRenderer& text,
 
     // What it is.
     put(cls.kind, xl, kKind);
+    if (in.simbad && !in.simbad->otypeLabel.empty()) {
+        std::string t = in.simbad->otypeLabel;
+        if (!t.empty()) t[0] = char(std::tolower((unsigned char)t[0]));
+        put("SIMBAD: " + t, xl + text.measure(cls.kind) + 12 * s, kKey);
+    }
     y += line;
     if (cls.inferred)
         for (const auto& l : wrap(text, "(no luminosity class catalogued: kind estimated from brightness and colour)", xr - xl)) {
@@ -469,6 +431,8 @@ ScreenRect StarDetailsPanel::layout(TextRenderer* out, const TextRenderer& text,
     if (info && !info->spectralType.empty()) {
         std::string v = info->spectralType;
         if (const char* col = classColour(cls.spectralClass)) v += std::string("   (class ") + cls.spectralClass + ": " + col + ")";
+        if (in.simbad && !in.simbad->spType.empty() && in.simbad->spType != info->spectralType)
+            v += "   SIMBAD: " + in.simbad->spType;
         rows.push_back({"Spectral type", v});
     } else if (cls.spectralClass) {
         rows.push_back({"Spectral class", std::string(1, cls.spectralClass) + " (from colour)"});
@@ -482,6 +446,33 @@ ScreenRect StarDetailsPanel::layout(TextRenderer* out, const TextRenderer& text,
             rows.push_back({"Mass (est.)", "~" + sig3(m) + " × Sun"});
             rows.push_back({"Lifetime (est.)", formatYears(10.0 * m / std::max(in.physics->luminosityLsun, 1e-6f)) +
                                                    " on the main sequence"});
+        }
+    }
+    if (in.simbad) {
+        const auto& sb = *in.simbad;
+        // Measured from spectra (published), as opposed to the estimates above from photometry.
+        std::string spec;
+        auto add = [&](const std::string& v) { spec += (spec.empty() ? "" : "  ·  ") + v; };
+        if (!std::isnan(sb.teffK)) add(withCommas(std::llround(sb.teffK)) + " K");
+        if (!std::isnan(sb.logg)) {
+            char b[32];
+            std::snprintf(b, sizeof b, "log g %.2f", sb.logg);
+            add(b);
+        }
+        if (!std::isnan(sb.feH)) {
+            char b[96];
+            std::snprintf(b, sizeof b, "[Fe/H] %+.2f (%s× the Sun's iron)", sb.feH, sig3(std::pow(10.0, sb.feH)).c_str());
+            add(b);
+        }
+        if (!spec.empty()) {
+            if (sb.feHRef.size() >= 4 && std::isdigit((unsigned char)sb.feHRef[0])) add("published " + sb.feHRef.substr(0, 4));
+            rows.push_back({"Spectroscopy", spec});
+        }
+        if (!std::isnan(sb.rvKms)) {
+            char b[64];
+            std::snprintf(b, sizeof b, "%+.1f km/s", sb.rvKms);
+            rows.push_back({"Radial velocity",
+                            std::string(b) + (std::fabs(sb.rvKms) < 0.5f ? "" : sb.rvKms < 0 ? "  (approaching)" : "  (receding)")});
         }
     }
     {
@@ -498,8 +489,14 @@ ScreenRect StarDetailsPanel::layout(TextRenderer* out, const TextRenderer& text,
     rows.push_back({"Camera", formatDistance(length(pos - in.eye)) + " away"});
     std::string notes;
     if (rec.flags & data::StarFlag::Variable) notes += "Variable star";
-    if (rec.flags & data::StarFlag::Multiple) notes += std::string(notes.empty() ? "" : "  ·  ") + "Multiple-star system";
+    if (in.simbad && !in.simbad->wds.empty())
+        notes += std::string(notes.empty() ? "" : "  ·  ") + "Component " +
+                 (in.simbad->wdsComp.empty() ? "?" : in.simbad->wdsComp) + " of a multiple system (see System)";
+    else if (rec.flags & data::StarFlag::Multiple)
+        notes += std::string(notes.empty() ? "" : "  ·  ") + "Multiple-star system";
     if (!notes.empty()) rows.push_back({"Notes", notes});
+    if (in.simbad && in.simbad->nbref > 0)
+        rows.push_back({"Literature", withCommas(in.simbad->nbref) + " papers mention it (SIMBAD)"});
     if (!cls.hrPosition.empty()) rows.push_back({"HR position", cls.hrPosition});
 
     float keyW = 0;
@@ -507,7 +504,7 @@ ScreenRect StarDetailsPanel::layout(TextRenderer* out, const TextRenderer& text,
     const float xv = xl + keyW + 14 * s;
     for (const auto& r : rows) {
         put(r.first, xl, kKey);
-        for (const auto& l : wrap(text, r.second, xr - xv)) {
+        for (const auto& l : wrapItems(text, r.second, xr - xv)) {
             put(l, xv, kValue);
             y += line;
         }
@@ -520,7 +517,10 @@ ScreenRect StarDetailsPanel::layout(TextRenderer* out, const TextRenderer& text,
     rule(y);
     y += line * 0.7f;
     const float axisW = text.measure("-10") + 8 * s;
-    const float px0 = xl + axisW, px1 = xr, py0 = y, py1 = y + 230 * s;
+    // The plot takes what is left above the bottom-right speed readout (~64 pt), 120-230 pt tall.
+    const float tail = f.ascent + 4 * s + 2 * line + f.descent + pad;
+    const float plotH = std::clamp(float(view.height) - 64 * s - tail - y, 120 * s, 230 * s);
+    const float px0 = xl + axisW, px1 = xr, py0 = y, py1 = y + plotH;
     auto toX = [&](float u) { return px0 + u * (px1 - px0); };
     auto toY = [&](float v) { return py0 + v * (py1 - py0); };
     if (out) {
@@ -583,7 +583,7 @@ ScreenRect StarDetailsPanel::layout(TextRenderer* out, const TextRenderer& text,
         }
         y += line;
     }
-    if (out) out->addText("Click empty space to deselect  ·  C fly to star", xl, y, kAxis, false);
+    if (out) out->addText("Click empty space to deselect  ·  C travel there", xl, y, kAxis, false);
     float bottom = y + f.descent + pad;
     return {x0, y0, x0 + w, bottom};
 }

@@ -1,4 +1,4 @@
-"""Command line: sc-pipeline build hyg41 | sc-pipeline info <build dir>"""
+"""Command line: sc-pipeline build hyg41 | sc-pipeline enrich [build dir] | sc-pipeline info <build dir>"""
 
 import argparse
 import json
@@ -38,6 +38,17 @@ def cmd_info(args) -> None:
         print(f"  #{i:<3} M={rec['abs_mag'][i]:6.2f}  {e.get('name') or e.get('designation') or '?'}")
 
 
+def cmd_enrich(args) -> None:
+    from . import enrich
+
+    d = Path(args.build_dir) if args.build_dir else data_dir() / "build" / "hyg41"
+    only = [s.strip() for s in args.only.split(",")] if args.only else None
+    if only and (bad := set(only) - set(enrich.STAGES)):
+        raise SystemExit(f"unknown stage(s): {', '.join(sorted(bad))}; choose from {', '.join(enrich.STAGES)}")
+    report = enrich.run(d, refetch=args.refetch, only=only, include_eu=not args.no_eu)
+    print(json.dumps(report, indent=2, default=str))
+
+
 def main(argv=None) -> None:
     p = argparse.ArgumentParser(prog="sc-pipeline", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -49,6 +60,13 @@ def main(argv=None) -> None:
     b.add_argument("--refetch", action="store_true", help="re-download the raw catalog")
     b.add_argument("--no-preview", action="store_true")
     b.set_defaults(func=cmd_build)
+
+    e = sub.add_parser("enrich", help="add SIMBAD, exoplanet and double-star metadata to a build")
+    e.add_argument("build_dir", nargs="?", help="build directory (default: data/build/hyg41)")
+    e.add_argument("--only", help="comma-separated stages: simbad,planets,doubles (default: all)")
+    e.add_argument("--refetch", action="store_true", help="download the archive data again")
+    e.add_argument("--no-eu", action="store_true", help="skip exoplanet.eu (its export is slow)")
+    e.set_defaults(func=cmd_enrich)
 
     i = sub.add_parser("info", help="summarise a build directory")
     i.add_argument("build_dir")

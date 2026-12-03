@@ -9,7 +9,10 @@ The pipeline writes one directory per build, e.g. `data/build/hyg41/`:
 | `labels.json` | Names for labelled stars, keyed by record index |
 | `labels.tsv` | The same labels as UTF-8 TSV (read by the engine) |
 | `stars.info.tsv` | Catalogue metadata for every record, same order as `stars.scst` (detail panel) |
-| `manifest.json` | Provenance, attribution, counts, bounds |
+| `manifest.json` | Provenance, attribution, counts, bounds (and an `enrichment` section) |
+| `stars.simbad.tsv` | *Enrichment:* SIMBAD names, object type, spectral type, RV, Teff/log g/[Fe/H], identifiers |
+| `planets.tsv` | *Enrichment:* known exoplanets and TESS candidates, with their host's record index |
+| `doubles.tsv` | *Enrichment:* double-star pairs of each star's system (WDS), with orbits (ORB6) |
 | `stars.parquet` | Full canonical table, including stars with no distance (tooling only) |
 | `preview_*.png` | Quick-look images |
 
@@ -77,6 +80,111 @@ UTF-8, tab-separated, one header row. Columns: `index name designation constella
 ## `stars.info.tsv`
 
 UTF-8, tab-separated, one header row, one row per record in `stars.scst` order (row *i* describes record *i*). Columns: `index hip hd name designation constellation spectral_type app_mag ra_deg dec_deg`. An empty field means null. `spectral_type` is as catalogued (Morgan-Keenan, e.g. `G2V`, `M2Iab:`). `app_mag` is as seen from Earth. RA and Dec are ICRS degrees. The engine treats this file as optional and ignores it when its row count differs from the catalogue.
+
+## Enrichment files
+
+Written by `sc-pipeline enrich` into an existing build. All three are optional for the engine. They share these conventions:
+
+- UTF-8, tab-separated, one header row. An empty field means null.
+- `index` is the record index in `stars.scst`, so the files join to every other per-record file.
+- Unlike `stars.info.tsv`, the rows are **sparse**: only matched stars appear. A star can have several rows in `planets.tsv` and `doubles.tsv`. Rows are sorted by `index`.
+- Raw downloads are cached in `data/raw/{simbad,planets,wds}/`. `--refetch` downloads them again.
+- Sources and their required credit lines are listed under `enrichment.attribution` in `manifest.json`.
+- The engine (`engine/src/data/StarExtras.cpp`) finds columns by header name and ignores unknown ones, so new columns can be added without breaking it. Rows whose `index` is out of range are skipped; in `planets.tsv` they are kept with no host.
+
+### `stars.simbad.tsv`
+
+One row per record that SIMBAD resolved (about 99.8% of HYG). Matching uses catalogue numbers, never position: HIP first, then a component-specific GJ name, then HD and HR, then a plain GJ name. Because nothing depends on position, fast-moving nearby stars match as reliably as any other star.
+
+| Column | Meaning |
+|---|---|
+| `index` | record index |
+| `simbad_id` | SIMBAD main identifier, e.g. `* alf Cen A`, `NAME Proxima Centauri` |
+| `otype`, `otype_label` | object type code and its description, e.g. `BY*` / `BY Dra Variable`, `WD*` / `White Dwarf` |
+| `sp_type` | spectral type (SIMBAD's adopted value; may differ from `stars.info.tsv`) |
+| `rv_kms` | radial velocity, km/s (positive = receding) |
+| `nbref` | number of papers that mention the star in SIMBAD's bibliography |
+| `ra_deg`, `dec_deg` | ICRS position at epoch J2000 |
+| `pmra_masyr`, `pmdec_masyr`, `plx_mas` | proper motion (mas/yr) and parallax (mas) |
+| `teff_k`, `logg`, `fe_h`, `fe_h_ref` | most recent published spectroscopic Teff (K), log g (cgs), [Fe/H] (dex), with the bibcode they come from |
+| `gaia_dr3` | Gaia DR3 `source_id`: the key for the planned Gaia DR4 data |
+| `tic` | TESS Input Catalog id(s), comma-separated |
+| `wds`, `wds_comp` | Washington Double Star system key (e.g. `14396-6050`) and this star's component (`A`, `B`, `C`, `Aa`…) |
+| `names` | proper names SIMBAD knows, `\|`-separated (e.g. `Rigil Kentaurus\|Rigel Kentaurus`) |
+| `aliases` | up to 16 readable identifiers, `\|`-separated, best first (names, Bayer/Flamsteed, GJ, HD, HR, HIP, BD/CD, LHS…, Gaia DR3, TIC, 2MASS) |
+| `dist_pc` | the record's distance (copied for convenience) |
+
+### `planets.tsv`
+
+One row per planet, candidate or substellar companion. There are three sources, merged without duplicates:
+
+| `catalog` | Source | `status` values |
+|---|---|---|
+| `nasa` | NASA Exoplanet Archive, Planetary Systems Composite Parameters: one row per confirmed planet, with a self-consistent best parameter set | `confirmed`, `controversial` |
+| `toi` | NASA Exoplanet Archive, TESS Objects of Interest with disposition PC or APC (awaiting confirmation; confirmed TOIs are already under `nasa`; false positives are dropped) | `candidate` |
+| `exoplanet.eu` | The Extrasolar Planets Encyclopaedia: only objects NASA does not list. It is more inclusive: brown-dwarf companions up to ~60 Jupiter masses, free-floating planetary-mass objects, exocomets. Retracted entries are dropped | its own status in lower case (its public export currently holds only `confirmed`) |
+
+The catalogues name planets differently (`ups And b` / `ups And Ab`, `eps Eri b` / `eps Eridani b`), so duplicates are found physically rather than by name. Two entries are the same planet when they have the same host (the same record, or within 5′, since a catalogue without proper motions can place a nearby star arcminutes off) and the same orbit (period within 3%, else semi-major axis within 10%, else the same planet letter when neither orbit is known). NASA takes precedence over exoplanet.eu, and exoplanet.eu over a TESS candidate.
+
+`index` is the host star's record. It is **empty when the host is not in the build**: many TESS hosts are M dwarfs fainter than HYG's limit. Those rows still carry the host's own position (`host_x_pc…`), so a system can be placed without a record. Hosts are matched by the first of these that succeeds:
+
+1. Gaia DR3 id
+2. TIC id (both via `stars.simbad.tsv`)
+3. HIP number
+4. HD number
+5. host name, against SIMBAD's names and aliases (`stars.simbad.tsv`) and the build's own names and designations
+6. position, within 3″ plus 30 years of proper motion, with distances agreeing within 25%
+
+`match` records which one was used, or `none`.
+
+| Column | Meaning |
+|---|---|
+| `index` | host record index, or empty |
+| `planet`, `host` | planet and host names as the source gives them (TOIs: `TOI-1234.01`, host `TIC n`). `host` is empty for free-floating objects |
+| `kind` | `planet`; `brown dwarf` (mass, or minimum mass, at least 13 Jupiter masses, above the deuterium-burning limit); `free-floating planet` or `free-floating brown dwarf` (no host star); `exocomet` |
+| `status`, `catalog` | see above |
+| `discovery_method`, `disc_year`, `disc_facility` | e.g. `Radial Velocity`, `2016`, `European Southern Observatory` |
+| `period_d` | orbital period, days |
+| `a_au` | semi-major axis, AU |
+| `ecc` | eccentricity |
+| `incl_deg` | orbital inclination, degrees (90 = edge-on; transiting planets are near 90) |
+| `radius_earth` | radius, Earth radii |
+| `mass_earth`, `mass_kind` | mass in Earth masses. `mass_kind` is `mass` (true mass), `msini` (minimum mass from radial velocity; the true mass is larger) or `estimated` (from a mass–radius relation) |
+| `eq_temp_k` | equilibrium temperature, K |
+| `insol_earth` | stellar flux received, relative to Earth |
+| `density_gcc` | bulk density, g/cm³ |
+| `host_sp_type`, `host_teff_k`, `host_radius_rsun`, `host_mass_msun`, `host_age_gyr`, `host_fe_h` | host star parameters from the planet source |
+| `sys_stars`, `sys_planets` | number of stars and planets in the system (`sys_planets` for TOIs counts that star's candidates) |
+| `circumbinary` | 1 if the planet orbits a binary |
+| `host_ra_deg`, `host_dec_deg`, `host_dist_pc` | host position (ICRS degrees) and distance |
+| `host_x_pc`, `host_y_pc`, `host_z_pc` | host position in the build's Galactic frame, parsecs |
+| `match` | `gaia`, `tic`, `hip`, `hd`, `name`, `position` or `none` |
+
+Any numeric column may be empty when the source does not give a value.
+
+### `doubles.tsv`
+
+A record belongs to a Washington Double Star (WDS) system when SIMBAD lists a `WDS J…` identifier for it (`stars.simbad.tsv` `wds`). Every pair measured in that system is attached to **each** member record, and `self_comp` says which component the record is. So α Cen A, B and Proxima (C) all list the AB and AC pairs. Where the Sixth Orbit Catalog (ORB6) has an orbit for a pair, its elements are filled in.
+
+| Column | Meaning |
+|---|---|
+| `index` | record index |
+| `wds`, `self_comp` | system key and this record's component |
+| `discoverer` | WDS discoverer code, e.g. `AGC 1` (Alvan Clark, who found Sirius B) |
+| `pair` | which components the pair joins, e.g. `AB`, `AC`, `Ba,Bb` |
+| `first_obs`, `last_obs`, `nobs` | years of the first and last measurements, and how many there are |
+| `pa_deg` | position angle at the last observation, degrees (north through east) |
+| `sep_arcsec` | angular separation at the last observation. WDS gives at most 999.9″; wider pairs are measured from the two components' positions when both are records, else left empty |
+| `sep_au` | projected separation, AU (a lower limit on the true separation) |
+| `mag1`, `mag2` | magnitudes of the pair's two components |
+| `sp_type` | spectral type(s), as WDS gives them |
+| `optical` | 1 if WDS notes that proper motions show the pair is a chance alignment, not physical |
+| `period_yr`, `a_arcsec`, `a_au` | orbit: period in years, semi-major axis in arcseconds and AU |
+| `ecc`, `incl_deg`, `node_deg`, `omega_deg` | orbit: eccentricity, inclination, ascending node, argument of periastron |
+| `orbit_grade` | ORB6 grade: 1 definitive … 5 indeterminate. 8 = interferometric, 9 = astrometric |
+| `orbit_ref` | ORB6 reference code |
+
+AU values use one distance per system (its most luminous member's), so every member reports the same value for the same pair.
 
 ## Planned (not yet implemented)
 
