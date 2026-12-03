@@ -13,10 +13,14 @@ set(SC_DEFAULT_DATA "${CMAKE_CURRENT_SOURCE_DIR}/../data/build/hyg41/stars.scst"
 
 add_executable(stellar
     src/app/Hud.cpp
+    src/app/PanelFormat.cpp
+    src/app/Reticle.cpp
     src/app/StarDetails.cpp
+    src/app/SystemPanel.cpp
     src/app/StarSearch.cpp
     src/app/main.cpp
     src/data/Labels.cpp
+    src/data/StarExtras.cpp
     src/data/StarInfo.cpp
     src/data/StarCatalog.cpp
     src/render/Bloom.cpp

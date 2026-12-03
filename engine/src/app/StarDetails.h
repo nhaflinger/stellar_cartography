@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "data/StarCatalog.h"
+#include "data/StarExtras.h"
 #include "data/StarInfo.h"
 #include "render/TextRenderer.h"
 #include "render/View.h"
@@ -34,6 +35,7 @@ struct StarDetailsInput {
     const data::StarRecord* record = nullptr;
     const data::StarPhysics* physics = nullptr;  // may be null
     const data::StarInfo* info = nullptr;        // may be null
+    const data::SimbadInfo* simbad = nullptr;    // may be null (no enrichment, or not in SIMBAD)
     DVec3 eye;                                   // camera position, parsecs
 };
 

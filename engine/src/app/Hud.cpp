@@ -30,7 +30,8 @@ const std::vector<ControlGroup>& controlGroups() {
           {"A  D  Q  E", "Pan left / right / down / up"},
           {"1  2  3  4", "Sol / local 300 pc / top-down / Sun close-up"},
           {"Click", "Select a star: details and HR diagram"},
-          {"Double-click  /  C", "Fly to the star"},
+          {"Double-click  /  C", "Travel to the star"},
+          {"T", "Travel style: reticle zoom-in / plotted route"},
           {"/", "Find a star by name (* ? wildcards)"}}},
         {"DISPLAY",
          {{"L", "Labels: names / + designations / off"},
@@ -145,6 +146,7 @@ ScreenRect drawStatus(TextRenderer* out, const TextRenderer& text, const View& v
         {"AUTO-GAIN", st.autoGain ? "on" : "off", st.autoGain},
         {"EXPOSURE", exp, true},
         {"SATURATION", sat, true},
+        {"TRAVEL", st.reticleTravel ? "reticle" : "route", true},
     };
 
     // Line 2: scene readout.
