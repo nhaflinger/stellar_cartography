@@ -21,9 +21,16 @@ constexpr sampler kLinearClamp(filter::linear, address::clamp_to_edge);
 static float3 tapRaw(texture2d<half> t, float2 uv) { return float3(t.sample(kLinearClamp, uv).rgb); }
 
 // Optionally clamp luminance per tap, so a single extremely bright pixel cannot flood the bloom.
-static float3 clampLum(float3 c, float maxL) {
-    if (maxL <= 0.0) return c;
+// Only the part of a pixel's luminance above `threshold` feeds the glow (hue kept), so the
+// thousands of faint stars do not add up to a haze; and optionally clamp it.
+static float3 clampLum(float3 c, float maxL, float threshold) {
     float l = dot(c, float3(0.2126, 0.7152, 0.0722));
+    if (threshold > 0.0) {
+        if (l <= threshold) return 0.0;
+        c *= (l - threshold) / l;
+        l -= threshold;
+    }
+    if (maxL <= 0.0) return c;
     return l > maxL ? c * (maxL / l) : c;
 }
 
@@ -33,7 +40,7 @@ fragment half4 bloomDownsample(FullscreenOut in [[stage_in]],
                                constant BloomUniforms& u [[buffer(0)]]) {
     float2 uv = in.position.xy / float2(u.dstWidth, u.dstHeight);
     float2 t = float2(u.srcTexelWidth, u.srcTexelHeight);
-#define tap(p) clampLum(tapRaw(src, (p)), u.maxLuminance)
+#define tap(p) clampLum(tapRaw(src, (p)), u.maxLuminance, u.threshold)
     float3 a = tap(uv + t * float2(-2, -2)), b = tap(uv + t * float2(0, -2)), c = tap(uv + t * float2(2, -2));
     float3 d = tap(uv + t * float2(-2, 0)),  e = tap(uv),                     f = tap(uv + t * float2(2, 0));
     float3 g = tap(uv + t * float2(-2, 2)),  h = tap(uv + t * float2(0, 2)),  i = tap(uv + t * float2(2, 2));
@@ -56,7 +63,7 @@ fragment half4 bloomUpsample(FullscreenOut in [[stage_in]],
           tapRaw(src, uv + t * float2(1, 0)) + tapRaw(src, uv + t * float2(0, 1))) * 2.0;
     r += tapRaw(src, uv + t * float2(-1, -1)) + tapRaw(src, uv + t * float2(1, -1)) +
          tapRaw(src, uv + t * float2(-1, 1)) + tapRaw(src, uv + t * float2(1, 1));
-    return half4(half3(min(r / 16.0, 60000.0)), 1.0h);
+    return half4(half3(min(r * (u.weight / 16.0), 60000.0)), 1.0h);
 }
 
 fragment half4 tonemapFragment(FullscreenOut in [[stage_in]],

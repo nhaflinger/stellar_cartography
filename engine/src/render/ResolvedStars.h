@@ -29,11 +29,9 @@ public:
         DVec3 rel;         // centre relative to the eye, parsecs
     };
 
-    // sprites: the star brightness model, to size each star's (saturated) sprite. The sprite's
-    // white core shrinks onto the growing disk, and the disk is always at least as bright as the
-    // glow around it, so the bright point turns into the disk without a visible switch (or a dark
-    // spot).
-    void update(const View& view, const data::StarCatalog& catalog, float saturation, const SpriteModel& sprites);
+    // lights: the star brightness model. Each disk carries the same total light as the star's
+    // point, so the point turns into the disk (and its bloom glow stays put) without a visible switch.
+    void update(const View& view, const data::StarCatalog& catalog, float saturation, const StarLightModel& lights);
 
     const std::vector<SurfaceInstance>& instances() const { return instances_; }
     const StarSuppressList& suppress() const { return suppress_; }

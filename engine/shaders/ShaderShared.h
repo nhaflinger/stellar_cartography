@@ -12,15 +12,12 @@ struct alignas(16) sc_float4 { float x, y, z, w; };
 
 enum StarBufferIndex { kStarBufRecords = 0, kStarBufUniforms = 1, kStarBufSuppress = 2 };
 
-// Stars drawn as resolved disks: their point sprites are faded out by 'keep'.
+// Stars drawn as resolved disks: their points are faded out by 'keep'.
 #define SC_MAX_RESOLVED 16
-// Peak HDR intensity of a star sprite. ResolvedStars matches a young disk's radiance to it.
-#define SC_STAR_PEAK 40.0f
-// Sprite size: sizeMin * flux^0.25 up to sizeMax; past that it keeps growing slowly, as
-// flux^SC_STAR_SIZE_GROWTH, up to SC_STAR_SIZE_CEIL x sizeMax. Without the slow growth a very
-// bright star (the Sun from ~1 AU out to ~17,000 AU) would look identical over a huge zoom range.
-#define SC_STAR_SIZE_GROWTH 0.04f
-#define SC_STAR_SIZE_CEIL 2.5f
+// Star light is linear in flux up to SC_STAR_KNEE, then logarithmic (see starLight in
+// Photometry.h, mirrored in Stars.metal): keeps the Sun seen from a few AU (~1e12 x a naked-eye
+// star) within half-float range and the glow on screen, while staying monotonic in flux.
+#define SC_STAR_KNEE 1000.0f
 struct StarSuppressList {
     unsigned int count;
     unsigned int _pad0, _pad1, _pad2;
@@ -75,7 +72,8 @@ struct BloomUniforms {
     float dstWidth, dstHeight;            // pixels
     float radius;                         // upsample filter radius, in source texels
     float maxLuminance;                   // >0: clamp each input tap (first downsample) so nothing runs away
-    float _pad0, _pad1;
+    float weight;                         // upsample: scale of the coarser level added in
+    float threshold;                      // first downsample: only light above this luminance glows
 };
 
 enum SurfaceBufferIndex { kSurfBufInstances = 0, kSurfBufUniforms = 1 };

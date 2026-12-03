@@ -21,7 +21,11 @@ struct StarRenderSettings {
     float displayExposure = 1.0f;  // tone-mapping exposure
 
     bool bloom = true;
-    float bloomStrength = 0.01f;   // fraction of the blurred image added back; keep subtle
+    // The glow (Bloom.h) is the only thing that makes a bright star look bigger than a faint one;
+    // stars themselves are all the same small point. Keep it subtle: no spikes, no flares.
+    float bloomStrength = 0.6f;    // how much of the (thresholded) blurred light is added back
+    float bloomFalloff = 0.4f;     // glow wings: weight of each coarser bloom level
+    float bloomThreshold = 2.0f;   // only light brighter than this glows (no haze from faint stars)
 };
 
 // Draws a star catalog into an HDR target with additive point sprites, then tone-maps to output.
