@@ -5,6 +5,7 @@
 
 #include "ShaderShared.h"
 #include "data/StarCatalog.h"
+#include "render/Photometry.h"
 #include "render/View.h"
 
 namespace sc {
@@ -28,10 +29,11 @@ public:
         DVec3 rel;         // centre relative to the eye, parsecs
     };
 
-    // spriteRadiusPixels: radius of a saturated star sprite. The sprite's white core shrinks onto the
-    // growing disk, and the disk is always at least as bright as the glow around it, so the bright
-    // point turns into the disk without a visible switch (or a dark spot).
-    void update(const View& view, const data::StarCatalog& catalog, float saturation, float spriteRadiusPixels);
+    // sprites: the star brightness model, to size each star's (saturated) sprite. The sprite's
+    // white core shrinks onto the growing disk, and the disk is always at least as bright as the
+    // glow around it, so the bright point turns into the disk without a visible switch (or a dark
+    // spot).
+    void update(const View& view, const data::StarCatalog& catalog, float saturation, const SpriteModel& sprites);
 
     const std::vector<SurfaceInstance>& instances() const { return instances_; }
     const StarSuppressList& suppress() const { return suppress_; }

@@ -30,7 +30,8 @@ const std::vector<ControlGroup>& controlGroups() {
           {"A  D  Q  E", "Pan left / right / down / up"},
           {"1  2  3  4", "Sol / local 300 pc / top-down / Sun close-up"},
           {"Click", "Select a star: details and HR diagram"},
-          {"Double-click  /  C", "Fly to the star"}}},
+          {"Double-click  /  C", "Fly to the star"},
+          {"/", "Find a star by name (* ? wildcards)"}}},
         {"DISPLAY",
          {{"L", "Labels: names / + designations / off"},
           {"G", "Grid: rings, spokes, Sun marker"},
@@ -148,8 +149,11 @@ ScreenRect drawStatus(TextRenderer* out, const TextRenderer& text, const View& v
 
     // Line 2: scene readout.
     char where[256];
-    std::snprintf(where, sizeof where, "%s stars  ·  %.0f fps  ·  %s from target  ·  target (%.1f, %.1f, %.1f) pc  ·  H help",
-                  withCommas(st.starCount).c_str(), st.fps, formatDistance(st.zoomDistancePc).c_str(), st.target.x,
+    char rate[48];
+    if (st.refreshHz > 0) std::snprintf(rate, sizeof rate, "%.0f fps (%.0f Hz display)", st.fps, st.refreshHz);
+    else std::snprintf(rate, sizeof rate, "%.0f fps", st.fps);
+    std::snprintf(where, sizeof where, "%s stars  ·  %s  ·  %s from target  ·  target (%.1f, %.1f, %.1f) pc  ·  H help",
+                  withCommas(st.starCount).c_str(), rate, formatDistance(st.zoomDistancePc).c_str(), st.target.x,
                   st.target.y, st.target.z);
 
     float x = 24 * s;

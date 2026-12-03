@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cmath>
 #include <algorithm>
+#include <optional>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -14,6 +15,7 @@
 
 #include "app/Hud.h"
 #include "app/StarDetails.h"
+#include "app/StarSearch.h"
 #include "core/FrameClock.h"
 #include "data/Labels.h"
 #include "data/StarCatalog.h"
@@ -49,11 +51,14 @@ struct Options {
     bool fullscreen = false;
     bool showHelp = false;
     std::string startView = "sol";
+    double zoom = 0;             // testing: start at this distance (pc) from the view's target
     std::string select;          // star to select at startup (name, designation or "HIP n")
     bool gotoSelected = false;   // and start next to it
     float clickX = -1, clickY = -1;  // testing: simulate a click here (points) on frame 3
     bool doubleClick = false;
     std::string flyTo;           // testing: fly to this star from the start view on frame 3
+    std::string find;            // testing: run a star-browser search (results logged with SC_FRAME_LOG)
+    std::vector<std::pair<int, char>> keys;  // testing: key presses "g@10,v@20" (key at frame)
 };
 
 std::string lower(std::string s) {
@@ -74,28 +79,35 @@ uint32_t findStar(const std::vector<data::StarInfo>& info, const std::string& na
     return kNoStar;
 }
 
-// Stars within 0.05 pc (~10,000 AU) of star i: companions in the same system.
-std::vector<uint32_t> companionsOf(const data::StarCatalog& cat, uint32_t i) {
-    const auto& c = cat.stars[i];
-    DVec3 p(double(c.x), double(c.y), double(c.z));
-    std::vector<uint32_t> out;
+std::string withCommasSimple(size_t n) {
+    std::string s = std::to_string(n);
+    for (int i = int(s.size()) - 3; i > 0; i -= 3) s.insert(size_t(i), ",");
+    return s;
+}
+
+// Stars within this distance of one another are taken to be one system (Proxima Centauri is
+// ~0.063 pc from Alpha Centauri A).
+constexpr double kSystemRadiusPc = 0.1;
+
+// Stars within radius of p, nearest first, except `except`.
+std::vector<uint32_t> starsNear(const data::StarCatalog& cat, const DVec3& p, double radius, uint32_t except) {
+    std::vector<std::pair<double, uint32_t>> found;
     for (uint32_t j = 0; j < cat.stars.size(); ++j) {
-        if (j == i) continue;
+        if (j == except) continue;
         const auto& s = cat.stars[j];
-        if (length(DVec3(double(s.x), double(s.y), double(s.z)) - p) < 0.05) out.push_back(j);
+        double d = length(DVec3(double(s.x), double(s.y), double(s.z)) - p);
+        if (d < radius) found.push_back({d, j});
     }
+    std::sort(found.begin(), found.end());
+    std::vector<uint32_t> out;
+    for (const auto& f : found) out.push_back(f.second);
     return out;
 }
 
-std::vector<double> companionDistances(const data::StarCatalog& cat, uint32_t i) {
+// Companions of star i: the rest of its system.
+std::vector<uint32_t> companionsOf(const data::StarCatalog& cat, uint32_t i) {
     const auto& c = cat.stars[i];
-    DVec3 p(double(c.x), double(c.y), double(c.z));
-    std::vector<double> out;
-    for (uint32_t j : companionsOf(cat, i)) {
-        const auto& s = cat.stars[j];
-        out.push_back(length(DVec3(double(s.x), double(s.y), double(s.z)) - p));
-    }
-    return out;
+    return starsNear(cat, DVec3(double(c.x), double(c.y), double(c.z)), kSystemRadiusPc, i);
 }
 
 // Close-approach distance for flying to a star: a few stellar radii out.
@@ -142,8 +154,20 @@ Options parseArgs(int argc, char** argv) {
         else if (a == "--screenshot") o.screenshotPath = next();
         else if (a == "--frames") o.frames = std::stoi(next());
         else if (a == "--view") o.startView = next();
+        else if (a == "--zoom") o.zoom = std::stod(next());
         else if (a == "--select") o.select = next();
         else if (a == "--fly") { o.flyTo = next(); }
+        else if (a == "--find") { o.find = next(); }
+        else if (a == "--keys") {
+            std::string list = next();
+            for (size_t p = 0; p < list.size();) {
+                size_t e = list.find(',', p);
+                std::string item = list.substr(p, e == std::string::npos ? std::string::npos : e - p);
+                size_t at = item.find('@');
+                if (at == 1) o.keys.push_back({std::stoi(item.substr(2)), item[0]});
+                p = e == std::string::npos ? list.size() : e + 1;
+            }
+        }
         else if (a == "--goto") { o.select = next(); o.gotoSelected = true; }
         else if (a == "--double-click") { o.doubleClick = true; o.clickX = std::stof(next()); o.clickY = std::stof(next()); }
         else if (a == "--click") { o.clickX = std::stof(next()); o.clickY = std::stof(next()); }
@@ -251,6 +275,7 @@ int run(const Options& opt) {
     OrbitCamera camera;
     camera.goal = presetView(opt.startView == "local" ? '2' : opt.startView == "top" ? '3'
                              : opt.startView == "sun"   ? '4' : '1');
+    if (opt.zoom > 0) camera.goal.distance = opt.zoom;  // testing
     camera.snap();
     bool autoGainOn = true;
     ResolvedStars resolved;
@@ -271,9 +296,62 @@ int run(const Options& opt) {
         const auto& s = catalog.stars[i];
         return DVec3(double(s.x), double(s.y), double(s.z));
     };
+    // Star browser.
+    const StarSearch starSearch(catalog, starInfo);
+    std::vector<uint32_t> browserResults;  // star index per browser row
+    window->setBrowserColumns("Find a Star", {"Name", "Designation", "Constellation", "Type", ">Distance", ">Mag"});
+    auto showBrowserResults = [&](const std::string& query) {
+        constexpr size_t kMaxRows = 500;
+        size_t total = 0;
+        browserResults = starSearch.find(query, kMaxRows, &total);
+        std::vector<std::vector<std::string>> rows;
+        for (uint32_t i : browserResults) {
+            const data::StarInfo* s = i < starInfo.size() ? &starInfo[i] : nullptr;
+            double ly = length(starPos(i)) * 3.261563777;
+            char dist[32] = "", mag[16] = "";
+            if (ly > 0) std::snprintf(dist, sizeof dist, ly < 100 ? "%.2f ly" : "%.0f ly", ly);
+            if (s && !std::isnan(s->appMag)) std::snprintf(mag, sizeof mag, "%.2f", s->appMag);
+            rows.push_back({s && !s->name.empty() ? s->name : starDisplayName(s, i), s ? s->designation : "",
+                            s ? constellationName(s->constellation) : "", s ? s->spectralType : "", dist, mag});
+        }
+        std::string status = query.empty() ? ""
+                             : total == 0  ? "No matches"
+                             : total > rows.size()
+                                 ? withCommasSimple(total) + " matches, showing the first " + std::to_string(rows.size())
+                                 : withCommasSimple(total) + (total == 1 ? " match" : " matches");
+        if (!rows.empty()) status += "   ·   Return or double-click: fly there";
+        window->setBrowserResults(rows, status);
+        if (std::getenv("SC_FRAME_LOG")) {
+            std::fprintf(stderr, "find '%s': %s\n", query.c_str(), status.c_str());
+            for (size_t k = 0; k < rows.size() && k < 12; ++k)
+                std::fprintf(stderr, "  %-22s %-14s %-18s %-10s %12s %6s\n", rows[k][0].c_str(), rows[k][1].c_str(),
+                             rows[k][2].c_str(), rows[k][3].c_str(), rows[k][4].c_str(), rows[k][5].c_str());
+        }
+    };
+    if (!opt.find.empty()) {
+        window->showBrowser(true);
+        showBrowserResults(opt.find);
+    }
+
     auto flyToStar = [&](uint32_t i) {
         double radius = i < catalog.physics.size() ? double(catalog.physics[i].radiusRsun) * data::kSolarRadiusPc : 0.0;
-        camera.flyTo(starPos(i), approachDistance(catalog, i), companionDistances(catalog, i), radius);
+        // Landmarks to take in on the approach: the rest of the destination's system.
+        std::vector<DVec3> landmarks;
+        for (uint32_t j : companionsOf(catalog, i)) {
+            landmarks.push_back(starPos(j));
+            if (std::getenv("SC_FRAME_LOG"))
+                std::fprintf(stderr, "companion %s at %.0f AU\n", starDisplayName(j < starInfo.size() ? &starInfo[j] : nullptr, j).c_str(),
+                             length(starPos(j) - starPos(i)) * 206264.8);
+        }
+        // Swing past the brightest close companion (within ~2,000 AU) on the way in.
+        std::optional<DVec3> flyby;
+        float bestMag = 1e9f;
+        for (uint32_t j : companionsOf(catalog, i)) {
+            if (length(starPos(j) - starPos(i)) > 0.01 || catalog.stars[j].absMag >= bestMag) continue;
+            bestMag = catalog.stars[j].absMag;
+            flyby = starPos(j);
+        }
+        camera.flyTo(starPos(i), approachDistance(catalog, i), landmarks, radius, flyby ? &*flyby : nullptr);
     };
     auto detailsInput = [&](const View& v) {
         StarDetailsInput d;
@@ -320,6 +398,8 @@ int run(const Options& opt) {
             simulated.clickY = opt.clickY;
             simulated.doubleClicked = opt.doubleClick;
         }
+        for (const auto& [kf, key] : opt.keys)
+            if (kf == frame) simulated.pressed[static_cast<unsigned char>(key)] = true;
         const auto& in = opt.frames > 0 ? simulated : window->input();
         // Left-button motion only counts as a drag past a few points: clicks and double-clicks on a
         // trackpad wobble slightly, and must not nudge the camera.
@@ -379,6 +459,16 @@ int run(const Options& opt) {
             }
         }
         if (in.pressed['c'] && selected != kNoStar) flyToStar(selected);
+
+        // Star browser (/): search as you type; pick to select, Return / double-click to fly.
+        if (in.pressed['/']) window->showBrowser(true);
+        if (in.browserQueryChanged) showBrowserResults(in.browserQuery);
+        if (in.browserSelected >= 0 && size_t(in.browserSelected) < browserResults.size())
+            selected = browserResults[size_t(in.browserSelected)];
+        if (in.browserActivated >= 0 && size_t(in.browserActivated) < browserResults.size()) {
+            selected = browserResults[size_t(in.browserActivated)];
+            flyToStar(selected);
+        }
         if (in.pressed[Key::Escape]) {  // Esc clears the selection, then leaves full screen, then quits
             if (selected != kNoStar) selected = kNoStar;
             else if (window->isFullscreen()) window->toggleFullscreen();
@@ -404,7 +494,9 @@ int run(const Options& opt) {
         View view = camera.makeView(w, h, window->contentScale());
         float gain = autoGain(camera.exposureDistance(), autoGainOn);
         resolved.update(view, catalog, renderer.settings.saturation,
-                        0.5f * renderer.settings.pointSizeMax * view.pixelScale);
+                        SpriteModel{renderer.settings.magReference + gain, renderer.settings.exposure,
+                                    renderer.settings.pointSizeMin * view.pixelScale,
+                                    renderer.settings.pointSizeMax * view.pixelScale});
         lastView = view;
         lastGain = gain;
         if (frameLog && selected != kNoStar) {
@@ -431,6 +523,7 @@ int run(const Options& opt) {
             hud.zoomDistancePc = camera.current.distance;
             hud.target = camera.current.target;
             hud.speedPcPerSec = camera.speed();
+            hud.refreshHz = opt.vsync && window->refreshInterval() > 0 ? float(1.0 / window->refreshInterval()) : 0.0f;
             labelLayer.blocked = hudRegions(text, view, hud);
             if (selected != kNoStar) labelLayer.blocked.push_back(details.region(text, view, detailsInput(view)));
             for (const auto& e : resolved.entries()) {  // keep labels off resolved disks
@@ -438,14 +531,31 @@ int run(const Options& opt) {
                 float r = e.diskPixels * 0.92f;
                 if (e.diskPixels > 4.0f * view.pixelScale) labelLayer.blocked.push_back({p.x - r, p.y - r, p.x + r, p.y + r});
             }
-            labelLayer.resolved = &resolved;
-            labelLayer.frameSeconds = frameDt;
-            labelLayer.layout(view, renderer.settings, gain, text);
-            lines.begin(view);
-            grid.draw(view, camera.current.distance, catalog, labelLayer.placedStars(), labelLayer.placedOpacity(), lines,
-                      text);
-            lines.flush(c, target);
-            ribbon.draw(c, target, view, camera.route(), float(clockSeconds));
+            auto labelCompanions = [&](const std::vector<uint32_t>& members, uint32_t hostIndex) {
+                const std::string host =
+                    starDisplayName(hostIndex < starInfo.size() ? &starInfo[hostIndex] : nullptr, hostIndex);
+                const ScreenPoint hp = projectToScreen(view, starPos(hostIndex));
+                const float lineH = text.font().ascent - text.font().descent;
+                std::vector<ScreenRect> drawn;
+                for (uint32_t j : members) {
+                    ScreenPoint p = projectToScreen(view, starPos(j));
+                    if (!p.visible) continue;
+                    // Fade in as the companion separates from its host on screen (until then the
+                    // two read as one point, and the host's own label covers it).
+                    float sep = std::hypot(p.x - hp.x, p.y - hp.y);
+                    float fade = hp.visible ? std::clamp((sep - 1.5f * lineH) / lineH, 0.0f, 1.0f) : 1.0f;
+                    if (fade <= 0) continue;
+                    std::string label = starDisplayName(j < starInfo.size() ? &starInfo[j] : nullptr, j) +
+                                        "  ·  companion of " + host;
+                    float off = std::max(resolved.diskPixels(j), 6.0f * view.pixelScale) + 6.0f * view.pixelScale;
+                    float x = p.x + off, baseline = p.y + text.font().ascent * 0.35f;
+                    ScreenRect r{x, baseline - text.font().ascent, x + text.measure(label), baseline + text.font().descent};
+                    if (std::any_of(drawn.begin(), drawn.end(), [&](const ScreenRect& d) { return d.overlaps(r); })) continue;
+                    drawn.push_back(r);
+                    labelLayer.blocked.push_back(r);  // star labels keep clear of it
+                    text.addText(label, x, baseline, Rgba8{255, 205, 150, uint8_t(230 * fade)});
+                }
+            };
             if (selected != kNoStar) {
                 // Label the selected star's companions, so e.g. Sirius B reads as a real object
                 // when the camera passes it (it is otherwise as bright as Sirius at close range).
@@ -453,15 +563,33 @@ int run(const Options& opt) {
                     companions = companionsOf(catalog, selected);
                     companionsFor = selected;
                 }
-                const std::string host = starDisplayName(selected < starInfo.size() ? &starInfo[selected] : nullptr, selected);
-                for (uint32_t j : companions) {
-                    ScreenPoint p = projectToScreen(view, starPos(j));
-                    if (!p.visible) continue;
-                    std::string name = starDisplayName(j < starInfo.size() ? &starInfo[j] : nullptr, j);
-                    float off = std::max(resolved.diskPixels(j), 6.0f * view.pixelScale) + 6.0f * view.pixelScale;
-                    text.addText(name + "  ·  companion of " + host, p.x + off, p.y + text.font().ascent * 0.35f,
-                                 Rgba8{255, 205, 150, 230});
-                }
+                labelCompanions(companions, selected);
+            }
+            labelLayer.resolved = &resolved;
+            labelLayer.frameSeconds = frameDt;
+            labelLayer.layout(view, renderer.settings, gain, text);
+            lines.begin(view);
+            // Grid scale (picks which distance rings show, and how far out drop lines reach): the
+            // zoom distance, or the distance from the Sun (where the rings are centred) if larger,
+            // and never below 3 pc. Close to a star, after a fly-to or in the Sun close-up (4),
+            // the zoom is a few stellar radii; without these, no ring would qualify and the grid
+            // and drop lines would vanish.
+            constexpr double kMinGridScalePc = 3.0;
+            const double gridScale = std::max({camera.current.distance, length(view.eye), kMinGridScalePc});
+            // Drop lines for labelled stars, except stars drawn as a disk (lines have no depth, so
+            // the line would be drawn across the star instead of hidden behind or below it).
+            std::vector<uint32_t> dropStars;
+            std::vector<float> dropOpacity;
+            for (size_t k = 0; k < labelLayer.placedStars().size(); ++k) {
+                uint32_t j = labelLayer.placedStars()[k];
+                if (resolved.diskPixels(j) > 4.0f * view.pixelScale) continue;
+                dropStars.push_back(j);
+                dropOpacity.push_back(labelLayer.placedOpacity()[k]);
+            }
+            grid.draw(view, gridScale, catalog, dropStars, dropOpacity, lines, text);
+            lines.flush(c, target);
+            ribbon.draw(c, target, view, camera.route(), float(clockSeconds));
+            if (selected != kNoStar) {
                 drawSelectionMarker(text, view, starPos(selected),
                                     std::max(resolved.diskPixels(selected), 3.0f * view.pixelScale));
                 details.draw(text, view, detailsInput(view));

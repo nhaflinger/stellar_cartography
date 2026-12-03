@@ -16,6 +16,11 @@ enum StarBufferIndex { kStarBufRecords = 0, kStarBufUniforms = 1, kStarBufSuppre
 #define SC_MAX_RESOLVED 16
 // Peak HDR intensity of a star sprite. ResolvedStars matches a young disk's radiance to it.
 #define SC_STAR_PEAK 40.0f
+// Sprite size: sizeMin * flux^0.25 up to sizeMax; past that it keeps growing slowly, as
+// flux^SC_STAR_SIZE_GROWTH, up to SC_STAR_SIZE_CEIL x sizeMax. Without the slow growth a very
+// bright star (the Sun from ~1 AU out to ~17,000 AU) would look identical over a huge zoom range.
+#define SC_STAR_SIZE_GROWTH 0.04f
+#define SC_STAR_SIZE_CEIL 2.5f
 struct StarSuppressList {
     unsigned int count;
     unsigned int _pad0, _pad1, _pad2;
