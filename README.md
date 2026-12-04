@@ -49,6 +49,10 @@ C or a double-click travels to the selected star. There are two travel styles, a
 
 `--travel route` starts in route mode, and `--fly STAR` travels on launch.
 
+Close up, a star's surface follows its physics. Cool stars show granulation sized by their surface gravity, from fine granules on the Sun to a few giant cells on Betelgeuse. Hot stars are smooth. Sunspots come and go on the calendar, following the star's activity cycle; the Sun follows its real 11-year cycle. `--date YYYY-MM-DD` shows the surfaces as they would look on another day. Above the limb, cool stars have a red chromosphere, looped prominences and a faint corona.
+
+GPU timing: `SC_FRAME_LOG=1` prints each frame's GPU time (`gpu_ms`). `engine/tools/gpu_profile.py -- --view sun --frames 1000` records an Instruments Metal System Trace and prints the GPU time of each render pass. Add `--binary` to profile another build. It needs Xcode. Apple GPUs change clock speed with load, so compare builds over alternating runs rather than single runs.
+
 Layout: `src/rhi/` holds the GPU abstraction (Metal backend in `rhi/metal/`). `src/platform/` holds the window and input (Cocoa in `platform/macos/`). `src/render/` holds the camera and star renderer, and `shaders/` holds the Metal shaders. Only `rhi/metal/` and `platform/macos/` are macOS-specific.
 
 Data goes under `data/`. Set `SC_DATA_DIR` to put it somewhere else, such as an external drive. The output format is specified in [docs/data-format.md](docs/data-format.md).

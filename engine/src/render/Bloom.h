@@ -3,6 +3,7 @@
 #include <memory>
 #include <vector>
 
+#include "ShaderShared.h"
 #include "rhi/RHI.h"
 
 namespace sc {
@@ -19,7 +20,8 @@ class Bloom {
 public:
     explicit Bloom(rhi::Device& device);
 
-    void apply(rhi::CommandList& cmd, rhi::Texture* hdr);
+    // disks: resolved stars to glare more strongly than they are drawn (may be null).
+    void apply(rhi::CommandList& cmd, rhi::Texture* hdr, const BloomDisks* disks = nullptr);
     rhi::Texture* result() const { return levels_.empty() ? nullptr : levels_.front().get(); }
 
     int maxLevels = 7;

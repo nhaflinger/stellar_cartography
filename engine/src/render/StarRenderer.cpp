@@ -1,6 +1,12 @@
 #include "render/StarRenderer.h"
 
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <vector>
 
 #include "ShaderShared.h"
 
@@ -9,7 +15,88 @@ namespace sc {
 static_assert(sizeof(StarUniforms) == 128, "StarUniforms layout must match the shader");
 static_assert(sizeof(TonemapUniforms) == 16, "TonemapUniforms layout must match the shader");
 
+namespace {
+
+// Granulation: a tileable 3D cellular (Worley) pattern, kCells x kCells x kCells convection cells
+// in a kSize^3 texture. Each cell is a bright granule with its own brightness; the lanes where
+// neighbouring cells meet (second-nearest minus nearest feature point small) are dark. Normalised
+// to mean 0.5 and rms 0.2, so the shader's brightness is 1 + contrast * (t - 0.5) / 0.2. Mipmaps
+// average the cells away as they shrink below a pixel.
+constexpr int kGranSize = 128, kGranCells = 16;
+
+uint32_t ihash(uint32_t x) {
+    x ^= x >> 16;
+    x *= 0x7feb352dU;
+    x ^= x >> 15;
+    x *= 0x846ca68bU;
+    x ^= x >> 16;
+    return x;
+}
+float h01(uint32_t x) { return float(ihash(x)) / 4294967295.0f; }
+
+std::vector<uint8_t> makeGranulation() {
+    const int C = kGranCells, N = kGranSize;
+    struct Pt { float x, y, z, b; };
+    std::vector<Pt> pts(size_t(C * C * C));
+    for (int k = 0; k < C; ++k)
+        for (int j = 0; j < C; ++j)
+            for (int i = 0; i < C; ++i) {
+                uint32_t id = uint32_t((k * C + j) * C + i) * 4u;
+                pts[size_t((k * C + j) * C + i)] = {float(i) + h01(id), float(j) + h01(id + 1), float(k) + h01(id + 2),
+                                                    0.7f + 0.3f * h01(id + 3)};
+            }
+    std::vector<float> v(size_t(N) * N * N);
+    const float scale = float(C) / float(N);
+    for (int z = 0; z < N; ++z)
+        for (int y = 0; y < N; ++y)
+            for (int x = 0; x < N; ++x) {
+                float px = (float(x) + 0.5f) * scale, py = (float(y) + 0.5f) * scale, pz = (float(z) + 0.5f) * scale;
+                int cx = int(px), cy = int(py), cz = int(pz);
+                float f1 = 1e9f, f2 = 1e9f, b1 = 1.0f;
+                for (int dz = -1; dz <= 1; ++dz)
+                    for (int dy = -1; dy <= 1; ++dy)
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            int ix = cx + dx, iy = cy + dy, iz = cz + dz;
+                            int wx = (ix + C) % C, wy = (iy + C) % C, wz = (iz + C) % C;  // wrap: tileable
+                            const Pt& p = pts[size_t((wz * C + wy) * C + wx)];
+                            float qx = p.x + float(ix - wx) - px, qy = p.y + float(iy - wy) - py, qz = p.z + float(iz - wz) - pz;
+                            float d = qx * qx + qy * qy + qz * qz;
+                            if (d < f1) f2 = f1, f1 = d, b1 = p.b;
+                            else if (d < f2) f2 = d;
+                        }
+                float edge = std::sqrt(f2) - std::sqrt(f1);  // 0 on a lane, ~0.5 in a cell's centre
+                float lane = std::clamp(edge / 0.28f, 0.0f, 1.0f);
+                lane = lane * lane * (3.0f - 2.0f * lane);
+                v[(size_t(z) * N + y) * N + x] = b1 * (0.35f + 0.65f * lane);
+            }
+    double sum = 0, sum2 = 0;
+    for (float f : v) sum += f, sum2 += double(f) * f;
+    const double mean = sum / double(v.size()), rms = std::sqrt(std::max(1e-12, sum2 / double(v.size()) - mean * mean));
+    std::vector<uint8_t> out(v.size());
+    for (size_t i = 0; i < v.size(); ++i) {
+        float t = 0.5f + 0.2f * float((v[i] - mean) / rms);
+        out[i] = uint8_t(std::lround(std::clamp(t, 0.0f, 1.0f) * 255.0f));
+    }
+    return out;
+}
+
+}  // namespace
+
 StarRenderer::StarRenderer(rhi::Device& device, rhi::PixelFormat outputFormat) : device_(device), bloom_(device) {
+    {
+        auto t0 = std::chrono::steady_clock::now();
+        std::vector<uint8_t> gran = makeGranulation();
+        granulation_ = device_.createTexture({.width = kGranSize,
+                                              .height = kGranSize,
+                                              .depth = kGranSize,
+                                              .mipmapped = true,
+                                              .format = rhi::PixelFormat::R8Unorm,
+                                              .debugName = "granulation"});
+        device_.uploadTexture(granulation_.get(), gran.data(), kGranSize);
+        if (std::getenv("SC_FRAME_LOG"))
+            std::fprintf(stderr, "granulation texture: %.0f ms\n",
+                         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    }
     starPipeline_ = device_.createRenderPipeline({
         .vertexEntry = "starVertex",
         .fragmentEntry = "starFragment",
@@ -78,7 +165,7 @@ void StarRenderer::render(rhi::CommandList& cmd, const View& view, rhi::Texture*
     u.fluxCutoff = settings.fluxCutoff;
     u.saturation = settings.saturation;
 
-    cmd.beginRenderPass({.colorTarget = hdr_.get(), .load = rhi::LoadOp::Clear, .clear = {0, 0, 0, 0}});
+    cmd.beginRenderPass({.colorTarget = hdr_.get(), .load = rhi::LoadOp::Clear, .clear = {0, 0, 0, 0}, .label = "stars and surfaces"});
     if (stars_) {
         cmd.setPipeline(starPipeline_.get());
         cmd.setBuffer(rhi::ShaderStage::Vertex, kStarBufRecords, stars_.get());
@@ -100,22 +187,25 @@ void StarRenderer::render(rhi::CommandList& cmd, const View& view, rhi::Texture*
         std::memcpy(su.viewProj.m, view.viewProj.m, sizeof su.viewProj.m);
         su.pixelAngle = view.fovY / float(output->height());
         su.time = timeSeconds;
+        su.days = float(resolved->days());
         cmd.setPipeline(surfacePipeline_.get());
         cmd.setBuffer(rhi::ShaderStage::Vertex, kSurfBufInstances, buf.get());
+        cmd.setBuffer(rhi::ShaderStage::Fragment, kSurfBufInstances, buf.get());
         cmd.setBytes(rhi::ShaderStage::Vertex, kSurfBufUniforms, &su, sizeof su);
         cmd.setBytes(rhi::ShaderStage::Fragment, kSurfBufUniforms, &su, sizeof su);
+        cmd.setTexture(rhi::ShaderStage::Fragment, 0, granulation_.get());
         cmd.draw(rhi::PrimitiveTopology::Triangle, 6, 0, uint32_t(inst.size()));
     }
     cmd.endRenderPass();
 
     bloom_.falloff = settings.bloomFalloff;
     bloom_.threshold = settings.bloomThreshold;
-    if (settings.bloom) bloom_.apply(cmd, hdr_.get());
+    if (settings.bloom) bloom_.apply(cmd, hdr_.get(), resolved ? &resolved->bloomDisks() : nullptr);
 
     rhi::Texture* bloomTex = bloom_.result() ? bloom_.result() : hdr_.get();
     TonemapUniforms t{settings.displayExposure, settings.bloom && bloom_.result() ? settings.bloomStrength : 0.0f,
                       float(output->width()), float(output->height())};
-    cmd.beginRenderPass({.colorTarget = output, .load = rhi::LoadOp::DontCare});
+    cmd.beginRenderPass({.colorTarget = output, .load = rhi::LoadOp::DontCare, .label = "tonemap"});
     cmd.setPipeline(tonemapPipeline_.get());
     cmd.setTexture(rhi::ShaderStage::Fragment, 0, hdr_.get());
     cmd.setTexture(rhi::ShaderStage::Fragment, 1, bloomTex);

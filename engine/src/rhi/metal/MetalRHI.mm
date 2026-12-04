@@ -3,6 +3,8 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <stdexcept>
 
@@ -86,7 +88,8 @@ public:
 
 class MetalCommandList final : public CommandList {
 public:
-    MetalCommandList(id<MTLCommandBuffer> cb, dispatch_semaphore_t sem) : cb(cb), sem(sem) {}
+    MetalCommandList(id<MTLCommandBuffer> cb, dispatch_semaphore_t sem, std::atomic<double>* gpuMs)
+        : cb(cb), sem(sem), gpuMs(gpuMs) {}
     ~MetalCommandList() override {
         if (!committed) commit();  // keep the frame semaphore balanced
     }
@@ -100,6 +103,7 @@ public:
         rp.colorAttachments[0].storeAction = MTLStoreActionStore;
         rp.colorAttachments[0].clearColor = MTLClearColorMake(d.clear.r, d.clear.g, d.clear.b, d.clear.a);
         enc = [cb renderCommandEncoderWithDescriptor:rp];
+        if (d.label) enc.label = [NSString stringWithUTF8String:d.label];
     }
     void endRenderPass() override {
         [enc endEncoding];
@@ -141,7 +145,9 @@ public:
             enc = nil;
         }
         dispatch_semaphore_t s = sem;
-        [cb addCompletedHandler:^(id<MTLCommandBuffer>) {
+        std::atomic<double>* ms = gpuMs;
+        [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+          if (ms && done.GPUEndTime > done.GPUStartTime) ms->store((done.GPUEndTime - done.GPUStartTime) * 1000.0);
           dispatch_semaphore_signal(s);
         }];
         [cb commit];
@@ -152,6 +158,7 @@ private:
     id<MTLCommandBuffer> cb;
     id<MTLRenderCommandEncoder> enc;
     dispatch_semaphore_t sem;
+    std::atomic<double>* gpuMs = nullptr;
     bool committed = false;
 };
 
@@ -205,7 +212,16 @@ public:
         MTLTextureDescriptor* td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:toMTL(d.format)
                                                                                       width:d.width
                                                                                      height:d.height
-                                                                                  mipmapped:NO];
+                                                                                  mipmapped:d.mipmapped ? YES : NO];
+        if (d.depth > 1) {
+            td.textureType = MTLTextureType3D;
+            td.depth = d.depth;
+            if (d.mipmapped) {
+                uint32_t m = std::max({d.width, d.height, d.depth}), levels = 1;
+                while (m > 1) m >>= 1, ++levels;
+                td.mipmapLevelCount = levels;
+            }
+        }
         MTLTextureUsage usage = 0;
         if (d.usage & TextureUsage::ShaderRead) usage |= MTLTextureUsageShaderRead;
         if (d.usage & TextureUsage::ShaderWrite) usage |= MTLTextureUsageShaderWrite;
@@ -267,8 +283,9 @@ public:
 
     std::unique_ptr<CommandList> beginCommandList() override {
         dispatch_semaphore_wait(frameSem, DISPATCH_TIME_FOREVER);
-        return std::make_unique<MetalCommandList>([queue commandBuffer], frameSem);
+        return std::make_unique<MetalCommandList>([queue commandBuffer], frameSem, &gpuMs);
     }
+    double lastGpuMilliseconds() const override { return gpuMs.load(); }
 
     void waitIdle() override {
         id<MTLCommandBuffer> cb = [queue commandBuffer];
@@ -278,19 +295,21 @@ public:
 
     void uploadTexture(Texture* t, const void* src, size_t bytesPerRow) override {
         auto* mt = static_cast<MetalTexture*>(t);
-        size_t size = bytesPerRow * mt->height();
-        id<MTLBuffer> staging = [device newBufferWithBytes:src length:size options:MTLResourceStorageModeShared];
+        const size_t depth = mt->texture.depth;
+        const size_t image = bytesPerRow * mt->height();
+        id<MTLBuffer> staging = [device newBufferWithBytes:src length:image * depth options:MTLResourceStorageModeShared];
         id<MTLCommandBuffer> cb = [queue commandBuffer];
         id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
         [blit copyFromBuffer:staging
                    sourceOffset:0
               sourceBytesPerRow:bytesPerRow
-            sourceBytesPerImage:size
-                     sourceSize:MTLSizeMake(mt->width(), mt->height(), 1)
+            sourceBytesPerImage:image
+                     sourceSize:MTLSizeMake(mt->width(), mt->height(), depth)
                       toTexture:mt->texture
                destinationSlice:0
                destinationLevel:0
               destinationOrigin:MTLOriginMake(0, 0, 0)];
+        if (mt->texture.mipmapLevelCount > 1) [blit generateMipmapsForTexture:mt->texture];
         [blit endEncoding];
         [cb commit];
         [cb waitUntilCompleted];
@@ -322,6 +341,7 @@ private:
     id<MTLCommandQueue> queue;
     id<MTLLibrary> library;
     dispatch_semaphore_t frameSem;
+    std::atomic<double> gpuMs{0.0};
 };
 
 }  // namespace
