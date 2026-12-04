@@ -223,8 +223,11 @@ void ResolvedStars::update(const View& view, const data::StarCatalog& cat, float
         const float light = lights.energy(s.absMag, float(e.distancePc));
         // Once the disk is well resolved (10-40 px), its radiance settles to the display value,
         // so close up the surface is exposed to show its shading rather than clipping to white.
-        const float conserving = std::max(settings.surfaceRadiance, light / (0.8f * 3.14159265f * e.diskPixels * e.diskPixels));
-        const float radiance = std::lerp(conserving, settings.surfaceRadiance, smoothstep(10.0f, 40.0f, e.diskPixels / view.pixelScale));
+        // The star exposure ([ ]) scales that display value too, as it scales the points (the
+        // auto-gain does not: it only keeps the starfield readable at every zoom).
+        const float display = settings.surfaceRadiance * lights.exposure;
+        const float conserving = std::max(display, light / (0.8f * 3.14159265f * e.diskPixels * e.diskPixels));
+        const float radiance = std::lerp(conserving, display, smoothstep(10.0f, 40.0f, e.diskPixels / view.pixelScale));
 
         float c[3] = {srgbToLinear(s.r / 255.0f), srgbToLinear(s.g / 255.0f), srgbToLinear(s.b / 255.0f)};
         float luma = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
