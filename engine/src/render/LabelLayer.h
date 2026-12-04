@@ -36,6 +36,9 @@ public:
     std::vector<ScreenRect> blocked;  // screen areas labels must avoid (HUD panels)
     const class ResolvedStars* resolved = nullptr;  // to place labels beside resolved disks
     const class PlanetRenderer* planets = nullptr;  // likewise for planets and moons drawn as disks
+    // Solar System bodies: placed at their full-precision positions (a float record can be tens
+    // of km out, more than a small moon's size, so its label would jump about as it moves).
+    const class SolarBodies* bodies = nullptr;
     double frameSeconds = 1.0 / 60.0;                // set each frame: drives the fades
     double fadeSeconds = 0.3;
 

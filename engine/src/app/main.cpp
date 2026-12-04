@@ -21,6 +21,7 @@
 #include "app/SystemPanel.h"
 #include "app/StarSearch.h"
 #include "core/FrameClock.h"
+#include "data/ExoPlanets.h"
 #include "data/Labels.h"
 #include "data/StarCatalog.h"
 #include "data/StarExtras.h"
@@ -289,11 +290,20 @@ int run(const Options& opt) {
                                  : opt.dateDays;
     // The Sun's planets, dwarf planets, minor bodies and moons (sc-pipeline enrich), appended to
     // the catalogue after the stars.
+    // Optional enrichment (sc-pipeline enrich): SIMBAD facts, planets, double stars.
+    data::StarExtras extras;
+    extras.load(opt.dataPath.substr(0, opt.dataPath.find_last_of('/') + 1), catalog.stars.size());
     data::SolarSystem solarSystem;
+    data::ExoPlanets exoplanets;
     SolarBodies bodies;
     if (solarSystem.load(buildDir)) {
         bodies.attach(solarSystem, catalog, starInfo, data::kJ2000Jd + startDays);
         std::printf("loaded %zu Solar System bodies\n", bodies.count());
+        // Exoplanets around their stars (after the Solar System's bodies, also moving records).
+        if (exoplanets.build(buildDir, extras, catalog)) {
+            bodies.attachExoplanets(exoplanets, catalog, starInfo, data::kJ2000Jd + startDays);
+            std::printf("placed %zu exoplanets around their stars\n", exoplanets.size());
+        }
     }
     renderer.setCatalog(catalog, bodies.empty() ? UINT32_MAX : bodies.first());
 
@@ -307,9 +317,6 @@ int run(const Options& opt) {
     for (auto& l : bodies.labels()) labels.push_back(std::move(l));
     LabelLayer labelLayer(catalog, std::move(labels));
     std::printf("loaded %zu labels\n", labelLayer.labelCount());
-    // Optional enrichment (sc-pipeline enrich): SIMBAD facts, planets, double stars.
-    data::StarExtras extras;
-    extras.load(opt.dataPath.substr(0, opt.dataPath.find_last_of('/') + 1), catalog.stars.size());
     StarDetailsPanel details(catalog);
     BodyDetailsPanel bodyDetails;
     SystemPanel systemPanel;
@@ -408,7 +415,7 @@ int run(const Options& opt) {
             const data::StarInfo* s = i < starInfo.size() ? &starInfo[i] : nullptr;
             double ly = length(starPos(i)) * 3.261563777;
             char dist[32] = "", mag[16] = "";
-            if (bodies.isBody(i)) std::snprintf(dist, sizeof dist, "%.2f AU", length(starPos(i)) / data::kAuPc);
+            if (bodies.isBody(i) && !bodies.isExoplanet(i)) std::snprintf(dist, sizeof dist, "%.2f AU", length(starPos(i)) / data::kAuPc);
             else if (ly > 0) std::snprintf(dist, sizeof dist, ly < 100 ? "%.2f ly" : "%.0f ly", ly);
             if (s && !std::isnan(s->appMag)) std::snprintf(mag, sizeof mag, "%.2f", s->appMag);
             rows.push_back({s && !s->name.empty() ? s->name : starDisplayName(s, i), s ? s->designation : "",
@@ -438,6 +445,27 @@ int run(const Options& opt) {
     std::string regionName, regionDetail;  // the approach's first-stage readout
     auto flyToStar = [&](uint32_t i) {
         follow = bodies.isBody(i) ? i : kNoStar;
+        if (bodies.isExoplanet(i)) {
+            // An exoplanet's system: its star and the star's other planets.
+            const data::ExoPlanets& exo = *bodies.exoplanets();
+            const size_t k = bodies.exoIndex(i);
+            std::vector<DVec3> members{exo.hostPc(k)};
+            for (size_t j : exo.siblings(k)) members.push_back(exo.positionPc(j));
+            double extent = 0;
+            for (const DVec3& p : members) extent = std::max(extent, length(p - starPos(i)));
+            if (reticleTravel) {
+                approachStart = length(starPos(i) - camera.eye());
+                lastApproach = i;
+                const data::Planet& p = *exo.body(k).planet;
+                const size_t n = members.size();
+                regionName = p.host + " system";
+                regionDetail = std::to_string(n) + (n == 1 ? " planet" : " planets");
+                camera.approach(starPos(i), approachDistance(catalog, i), extent * 1.15);
+            } else {
+                camera.flyTo(starPos(i), approachDistance(catalog, i), members, bodies.radiusPc(i));
+            }
+            return;
+        }
         if (bodies.isBody(i)) {
             // A planet's system is its moons; a moon's, its planet's.
             const data::Body& b = bodies.body(i);
@@ -516,7 +544,7 @@ int run(const Options& opt) {
     };
     auto systemInput = [&]() {
         SystemPanelInput d;
-        d.index = selected;
+        d.index = bodies.isExoplanet(selected) ? uint32_t(bodies.body(selected).host) : selected;  // a planet: its star's system
         d.catalog = &catalog;
         d.info = &starInfo;
         d.extras = &extras;
@@ -623,7 +651,7 @@ int run(const Options& opt) {
                     if (p.visible && std::hypot(p.x - px, p.y - py) <= r && e.distancePc < hitDist)
                         hit = e.record, hitDist = e.distancePc;
                 }
-                if (hit == kNoStar) hit = pickStar(lastView, catalog, renderer.settings, lastGain, resolved, px, py);
+                if (hit == kNoStar) hit = pickStar(lastView, catalog, renderer.settings, lastGain, resolved, px, py, starPos);
                 if (hit != kNoStar || !in.doubleClicked) selected = hit;
                 if (hit != kNoStar && in.doubleClicked) flyToStar(hit);
             }
@@ -687,7 +715,7 @@ int run(const Options& opt) {
                                        renderer.settings.pointSizeMin * view.pixelScale},
                         clockSeconds, startDays + clockSeconds / 86400.0);
         planets.prepare(view, bodies, catalog);  // fades the bodies' points as their disks come in
-        renderer.updateMoving(catalog);
+        renderer.updateMoving(catalog, view.eye, starPos);
         lastView = view;
         lastGain = gain;
         if (frameLog && selected != kNoStar) {
@@ -785,6 +813,7 @@ int run(const Options& opt) {
             }
             labelLayer.resolved = &resolved;
             labelLayer.planets = &planets;
+            labelLayer.bodies = &bodies;
             labelLayer.frameSeconds = frameDt;
             labelLayer.layout(view, renderer.settings, gain, text);
             lines.begin(view);

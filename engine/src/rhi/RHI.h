@@ -16,7 +16,7 @@ namespace sc::rhi {
 
 enum class Backend { Metal, Vulkan };
 
-enum class PixelFormat { Undefined, R8Unorm, BGRA8Unorm, BGRA8Unorm_sRGB, RGBA16Float };
+enum class PixelFormat { Undefined, R8Unorm, BGRA8Unorm, BGRA8Unorm_sRGB, RGBA16Float, Depth32Float };
 
 enum class MemoryUsage {
     CpuToGpu,  // CPU-writable, GPU-readable (uniforms, streaming uploads)
@@ -70,6 +70,9 @@ struct RenderPipelineDesc {
     PixelFormat colorFormat = PixelFormat::Undefined;
     BlendMode blend = BlendMode::Opaque;
     PrimitiveTopology topology = PrimitiveTopology::Triangle;
+    PixelFormat depthFormat = PixelFormat::Undefined;  // set for a pass with a depth target
+    bool depthTest = false;   // pass fragments nearer (less) than the stored depth
+    bool depthWrite = false;
     std::string debugName;
 };
 
@@ -101,6 +104,7 @@ struct RenderPassDesc {
     Texture* colorTarget = nullptr;
     LoadOp load = LoadOp::Clear;
     ClearColor clear;
+    Texture* depthTarget = nullptr;  // cleared to 1 (far) and not kept after the pass
     const char* label = nullptr;  // shown in GPU profilers (Instruments, xctrace)
 };
 
@@ -116,6 +120,9 @@ public:
     virtual void setTexture(ShaderStage stage, uint32_t slot, Texture* texture) = 0;
     virtual void draw(PrimitiveTopology topology, uint32_t vertexCount, uint32_t firstVertex = 0,
                       uint32_t instanceCount = 1) = 0;
+    // Indexed draw: 32-bit indices from indexBuffer; the vertex shader's vertex_id is the index.
+    virtual void drawIndexed(PrimitiveTopology topology, uint32_t indexCount, Buffer* indexBuffer,
+                             size_t indexOffset = 0) = 0;
     virtual void present(Swapchain* swapchain) = 0;  // present the image last acquired from it
     virtual void commit() = 0;
     virtual void waitUntilCompleted() = 0;

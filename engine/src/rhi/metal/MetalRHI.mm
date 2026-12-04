@@ -21,6 +21,7 @@ MTLPixelFormat toMTL(PixelFormat f) {
         case PixelFormat::BGRA8Unorm: return MTLPixelFormatBGRA8Unorm;
         case PixelFormat::BGRA8Unorm_sRGB: return MTLPixelFormatBGRA8Unorm_sRGB;
         case PixelFormat::RGBA16Float: return MTLPixelFormatRGBA16Float;
+        case PixelFormat::Depth32Float: return MTLPixelFormatDepth32Float;
         case PixelFormat::Undefined: break;
     }
     return MTLPixelFormatInvalid;
@@ -61,8 +62,9 @@ public:
 
 class MetalRenderPipeline final : public RenderPipeline {
 public:
-    explicit MetalRenderPipeline(id<MTLRenderPipelineState> s) : state(s) {}
+    MetalRenderPipeline(id<MTLRenderPipelineState> s, id<MTLDepthStencilState> d) : state(s), depth(d) {}
     id<MTLRenderPipelineState> state;
+    id<MTLDepthStencilState> depth;  // nil: no depth target
 };
 
 class MetalSwapchain final : public Swapchain {
@@ -102,6 +104,12 @@ public:
                                                                      : MTLLoadActionDontCare;
         rp.colorAttachments[0].storeAction = MTLStoreActionStore;
         rp.colorAttachments[0].clearColor = MTLClearColorMake(d.clear.r, d.clear.g, d.clear.b, d.clear.a);
+        if (d.depthTarget) {
+            rp.depthAttachment.texture = static_cast<MetalTexture*>(d.depthTarget)->texture;
+            rp.depthAttachment.loadAction = MTLLoadActionClear;
+            rp.depthAttachment.storeAction = MTLStoreActionDontCare;
+            rp.depthAttachment.clearDepth = 1.0;
+        }
         enc = [cb renderCommandEncoderWithDescriptor:rp];
         if (d.label) enc.label = [NSString stringWithUTF8String:d.label];
     }
@@ -113,7 +121,9 @@ public:
         [enc setViewport:(MTLViewport){x, y, w, h, 0.0, 1.0}];
     }
     void setPipeline(RenderPipeline* p) override {
-        [enc setRenderPipelineState:static_cast<MetalRenderPipeline*>(p)->state];
+        auto* mp = static_cast<MetalRenderPipeline*>(p);
+        [enc setRenderPipelineState:mp->state];
+        if (mp->depth) [enc setDepthStencilState:mp->depth];
     }
     void setBuffer(ShaderStage stage, uint32_t slot, Buffer* b, size_t offset) override {
         id<MTLBuffer> mb = static_cast<MetalBuffer*>(b)->buffer;
@@ -131,6 +141,13 @@ public:
     }
     void draw(PrimitiveTopology topo, uint32_t count, uint32_t first, uint32_t instances) override {
         [enc drawPrimitives:toMTL(topo) vertexStart:first vertexCount:count instanceCount:instances];
+    }
+    void drawIndexed(PrimitiveTopology topo, uint32_t count, Buffer* indices, size_t offset) override {
+        [enc drawIndexedPrimitives:toMTL(topo)
+                        indexCount:count
+                         indexType:MTLIndexTypeUInt32
+                       indexBuffer:static_cast<MetalBuffer*>(indices)->buffer
+                 indexBufferOffset:offset];
     }
     void present(Swapchain* s) override {
         auto* ms = static_cast<MetalSwapchain*>(s);
@@ -262,12 +279,20 @@ public:
             }
         }
         if (d.topology == PrimitiveTopology::Point) pd.inputPrimitiveTopology = MTLPrimitiveTopologyClassPoint;
+        id<MTLDepthStencilState> depth = nil;
+        if (d.depthFormat != PixelFormat::Undefined) {
+            pd.depthAttachmentPixelFormat = toMTL(d.depthFormat);
+            MTLDepthStencilDescriptor* dd = [MTLDepthStencilDescriptor new];
+            dd.depthCompareFunction = d.depthTest ? MTLCompareFunctionLess : MTLCompareFunctionAlways;
+            dd.depthWriteEnabled = d.depthWrite ? YES : NO;
+            depth = [device newDepthStencilStateWithDescriptor:dd];
+        }
 
         NSError* err = nil;
         id<MTLRenderPipelineState> state = [device newRenderPipelineStateWithDescriptor:pd error:&err];
         if (!state)
             throw std::runtime_error("pipeline " + d.debugName + ": " + err.localizedDescription.UTF8String);
-        return std::make_unique<MetalRenderPipeline>(state);
+        return std::make_unique<MetalRenderPipeline>(state, depth);
     }
 
     std::unique_ptr<Swapchain> createSwapchain(const SwapchainDesc& d) override {

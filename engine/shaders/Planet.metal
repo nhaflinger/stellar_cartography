@@ -113,6 +113,7 @@ fragment half4 planetFragment(PlanetOut in [[stage_in]],
         float2 uv;
         float4 g = mapGrad(bf, uv);
         if (flags & kPlanetTexture) albedo = day.sample(kMap, uv, gradient2d(g.xy, g.zw)).rgb;
+        if (flags & kPlanetTint) albedo *= half3(p.color.rgb);
         if (flags & kPlanetClouds) albedo = mix(albedo, half3(1.0h), clouds.sample(kMap, uv, gradient2d(g.xy, g.zw)).r);
         float light = max(ndl, 0.0);
         // The rings' shadow on the planet: march from the surface toward the Sun to the ring plane.
@@ -129,6 +130,7 @@ fragment half4 planetFragment(PlanetOut in [[stage_in]],
             const float dark = 1.0 - smoothstep(-0.12, 0.08, ndl);
             col += night.sample(kMap, uv, gradient2d(g.xy, g.zw)).rgb * half(dark * p.ring.z);
         }
+        if (flags & kPlanetGlow) col += night.sample(kMap, uv, gradient2d(g.xy, g.zw)).rgb * half(p.ring.w);
         // Atmosphere: a rim brightening toward the limb on the lit side.
         if (p.color.w > 0) {
             const float mu = saturate(dot(N, -d));
@@ -176,4 +178,52 @@ fragment half4 planetFragment(PlanetOut in [[stage_in]],
     const half fade = half(p.axisY.w);
     if (alpha <= 0 && all(col <= 0)) discard_fragment();
     return half4(col * fade, alpha * fade);
+}
+
+// Shape models: the mesh in body axes, in the body's radii, lit the same way (Lambert, smooth
+// normals) and mapped by direction from the centre where the body has a map. Depth is the eye
+// distance across the body, inside this body's slice of the depth range (PlanetInstance.depth).
+
+struct BodyMeshOut {
+    float4 position [[position]];
+    float3 ray;     // eye -> this point (radii)
+    float3 normal;  // world axes
+    float3 body;    // body-fixed position (radii)
+};
+
+vertex BodyMeshOut bodyMeshVertex(uint vid [[vertex_id]],
+                                  const device BodyMeshVertex* verts [[buffer(kPlanetBufMesh)]],
+                                  constant PlanetInstance& p [[buffer(kPlanetBufInstance)]],
+                                  constant PlanetUniforms& u [[buffer(kPlanetBufUniforms)]]) {
+    const BodyMeshVertex v = verts[vid];
+    const float3 pb = float3(v.px, v.py, v.pz), nb = float3(v.nx, v.ny, v.nz);
+    const float3 world = p.center.xyz + p.axisX.xyz * pb.x + p.axisY.xyz * pb.y + p.axisZ.xyz * pb.z;
+    BodyMeshOut o;
+    o.position = u.viewProj * float4(world * p.center.w, 1.0);
+    const float z = p.depth.x + p.depth.y * saturate((length(world) - p.depth.z) * p.depth.w);
+    o.position.z = z * o.position.w;
+    o.ray = world;
+    o.normal = p.axisX.xyz * nb.x + p.axisY.xyz * nb.y + p.axisZ.xyz * nb.z;
+    o.body = pb;
+    return o;
+}
+
+fragment half4 bodyMeshFragment(BodyMeshOut in [[stage_in]],
+                                constant PlanetInstance& p [[buffer(kPlanetBufInstance)]],
+                                texture2d<half> day [[texture(kPlanetTexDay)]]) {
+    const uint flags = uint(p.axisZ.w);
+    const float3 d = normalize(in.ray);
+    // The Sun in front of this body hides it.
+    if (p.occluder.w > 0) {
+        const float3 S = p.occluder.xyz;
+        const float bs = dot(d, S);
+        if (bs > 0 && dot(S, S) - bs * bs < p.occluder.w * p.occluder.w && bs < length(in.ray)) discard_fragment();
+    }
+    half3 albedo = half3(p.color.rgb);
+    float2 uv;
+    const float4 g = mapGrad(normalize(in.body), uv);
+    if (flags & kPlanetTexture) albedo = day.sample(kMap, uv, gradient2d(g.xy, g.zw)).rgb;
+    const float light = max(dot(normalize(in.normal), p.sunDir.xyz), 0.0);
+    const half fade = half(p.axisY.w);
+    return half4(albedo * half(light * p.sunDir.w) * fade, fade);
 }

@@ -66,6 +66,17 @@ double solveKepler(double M, double e) {
     return E;
 }
 
+// The hyperbolic Kepler equation M = e sinh H - H (radians).
+double solveHyperbolic(double M, double e) {
+    double H = M >= 0 ? std::log(2.0 * M / e + 1.8) : -std::log(-2.0 * M / e + 1.8);
+    for (int i = 0; i < 50; ++i) {
+        const double d = (e * std::sinh(H) - H - M) / (e * std::cosh(H) - 1.0);
+        H -= d;
+        if (std::abs(d) < 1e-13) break;
+    }
+    return H;
+}
+
 std::string lower(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return char(std::tolower(c)); });
     return s;
@@ -84,6 +95,7 @@ bool SolarSystem::load(const std::string& buildDir) {
         b.id = t.str("id");
         b.name = t.str("name");
         b.kind = t.str("kind");
+        b.category = t.str("category");
         b.parentId = t.str("parent");
         b.barycentric = t.get("orbit_of") == "barycentre";
         const std::string frame = t.str("frame");
@@ -105,6 +117,11 @@ bool SolarSystem::load(const std::string& buildDir) {
         b.nodeRate = orZero(t.num("node_rate_deg_d"));
         b.periRate = orZero(t.num("peri_rate_deg_d"));
         b.meanMotion = t.num("mean_motion_deg_d");
+        b.libPeriod = t.num("libration_period_d");
+        for (int k = 0; k < 3; ++k) {
+            b.libSin[k] = orZero(t.num(("libration_sin" + std::to_string(k + 1) + "_deg").c_str()));
+            b.libCos[k] = orZero(t.num(("libration_cos" + std::to_string(k + 1) + "_deg").c_str()));
+        }
         if (std::isnan(b.a) || std::isnan(b.e) || std::isnan(b.meanMotion) || std::isnan(b.epochJd)) {
             std::fprintf(stderr, "solar_system.tsv: %s has no usable orbit, skipped\n", b.name.c_str());
             continue;
@@ -115,6 +132,7 @@ bool SolarSystem::load(const std::string& buildDir) {
         b.shapeKm[0] = t.num("shape_a_km");
         b.shapeKm[1] = t.num("shape_b_km");
         b.shapeKm[2] = t.num("shape_c_km");
+        b.shapeFile = t.str("shape_file");
         b.massKg = t.num("mass_kg");
         b.albedo = t.num("albedo");
         b.absMag = t.num("abs_mag");
@@ -130,6 +148,7 @@ bool SolarSystem::load(const std::string& buildDir) {
             b.wRate = 360.0 / (b.rotPeriodH / 24.0);
         }
         b.synchronous = t.integer("synchronous", 0) != 0;
+        b.rotationModel = t.str("rotation_model");
         b.color = {uint8_t(t.integer("color_r", 180)), uint8_t(t.integer("color_g", 180)),
                    uint8_t(t.integer("color_b", 180))};
         b.texture = t.str("texture");
@@ -167,20 +186,32 @@ int SolarSystem::find(const std::string& idOrName) const {
     return -1;
 }
 
-SolarSystem::Elements SolarSystem::elementsAt(const Body& b, double jd) const {
+SolarSystem::Elements SolarSystem::elementsAt(const Body& b, double jd) {
     const double dt = jd - b.epochJd;
+    double M = b.meanAnom + b.meanMotion * dt;
+    if (!std::isnan(b.libPeriod) && b.libPeriod > 0) {
+        const double w = 2.0 * kPi * dt / b.libPeriod;
+        for (int k = 0; k < 3; ++k) M += b.libSin[k] * std::sin((k + 1) * w) + b.libCos[k] * std::cos((k + 1) * w);
+    }
+    // A hyperbolic orbit's mean anomaly does not wrap; an ellipse's eccentricity stays below 1.
     return {b.a + b.aRate * dt,
-            std::clamp(b.e + b.eRate * dt, 0.0, 0.999),
+            b.hyperbolic() ? b.e : std::clamp(b.e + b.eRate * dt, 0.0, 0.999),
             (b.incl + b.inclRate * dt) * kDeg,
             (b.node + b.nodeRate * dt) * kDeg,
             (b.peri + b.periRate * dt) * kDeg,
-            wrapDeg(b.meanAnom + b.meanMotion * dt) * kDeg};
+            (b.hyperbolic() ? M : wrapDeg(M)) * kDeg};
 }
 
 DVec3 SolarSystem::inPlane(const Elements& el, double E) {
     // Perifocal position, then rotate by the argument of periapsis, inclination and node.
-    const double xp = el.a * (std::cos(E) - el.e);
-    const double yp = el.a * std::sqrt(1.0 - el.e * el.e) * std::sin(E);
+    double xp, yp;
+    if (el.e >= 1.0) {  // hyperbola: a < 0
+        xp = el.a * (std::cosh(E) - el.e);
+        yp = -el.a * std::sqrt(el.e * el.e - 1.0) * std::sinh(E);
+    } else {
+        xp = el.a * (std::cos(E) - el.e);
+        yp = el.a * std::sqrt(1.0 - el.e * el.e) * std::sin(E);
+    }
     const double cw = std::cos(el.peri), sw = std::sin(el.peri);
     const double cO = std::cos(el.node), sO = std::sin(el.node);
     const double ci = std::cos(el.incl), si = std::sin(el.incl);
@@ -188,10 +219,11 @@ DVec3 SolarSystem::inPlane(const Elements& el, double E) {
     return {cO * x1 - sO * ci * y1, sO * x1 + cO * ci * y1, si * y1};
 }
 
-DVec3 SolarSystem::relativePosition(size_t i, double jd) const {
-    const Body& b = bodies_[i];
+DVec3 SolarSystem::relativePosition(size_t i, double jd) const { return orbitPosition(bodies_[i], jd); }
+
+DVec3 SolarSystem::orbitPosition(const Body& b, double jd) {
     const Elements el = elementsAt(b, jd);
-    return b.planeToGalactic * inPlane(el, solveKepler(el.M, el.e));
+    return b.planeToGalactic * inPlane(el, el.e >= 1.0 ? solveHyperbolic(el.M, el.e) : solveKepler(el.M, el.e));
 }
 
 std::vector<DVec3> SolarSystem::orbit(size_t i, int segments) const {
@@ -200,11 +232,16 @@ std::vector<DVec3> SolarSystem::orbit(size_t i, int segments) const {
     std::vector<DVec3> pts;
     pts.reserve(size_t(segments) + 1);
     // Even steps in eccentric anomaly bunch points near periapsis, where an eccentric orbit curves most.
-    for (int k = 0; k <= segments; ++k) pts.push_back(b.planeToGalactic * inPlane(el, 2.0 * kPi * k / segments));
+    // A hyperbola: the arc out to H = +-3 (about 10 times the perihelion distance).
+    for (int k = 0; k <= segments; ++k) {
+        const double E = el.e >= 1.0 ? -3.0 + 6.0 * k / segments : 2.0 * kPi * k / segments;
+        pts.push_back(b.planeToGalactic * inPlane(el, E));
+    }
     return pts;
 }
 
 double SolarSystem::orbitalPeriodDays(size_t i) const {
+    if (bodies_[i].hyperbolic()) return NAN;
     const double n = bodies_[i].meanMotion + bodies_[i].periRate + bodies_[i].nodeRate;
     return n != 0 ? 360.0 / std::abs(n) : NAN;
 }
@@ -217,14 +254,15 @@ void SolarSystem::update(double jd) {
     for (size_t i = 0; i < bodies_.size(); ++i) {
         Body& b = bodies_[i];
         if (b.parent >= 0) continue;
-        b.posAu = rel[i];
+        b.posAu = b.baryAu = rel[i];
         if (b.barycentric && !std::isnan(b.massKg)) {
-            // The elements are the barycentre's: shift the body opposite its moons.
+            // The elements are the barycentre's: shift the body opposite its moons (those whose
+            // orbits are about the body; the light circumbinary ones are left out).
             double mTotal = b.massKg;
             DVec3 weighted{};
             for (int m : b.moons) {
                 const double mm = bodies_[size_t(m)].massKg;
-                if (std::isnan(mm)) continue;
+                if (std::isnan(mm) || bodies_[size_t(m)].barycentric) continue;
                 mTotal += mm;
                 weighted += rel[size_t(m)] * mm;
             }
@@ -233,7 +271,10 @@ void SolarSystem::update(double jd) {
     }
     for (size_t i = 0; i < bodies_.size(); ++i) {
         Body& b = bodies_[i];
-        if (b.parent >= 0) b.posAu = bodies_[size_t(b.parent)].posAu + rel[i];
+        if (b.parent < 0) continue;
+        const Body& p = bodies_[size_t(b.parent)];
+        b.posAu = (b.barycentric ? p.baryAu : p.posAu) + rel[i];
+        b.baryAu = b.posAu;
     }
 
     // Orientation: the IAU pole and prime meridian; otherwise the orbit's pole, spinning at the
