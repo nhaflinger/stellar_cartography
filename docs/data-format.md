@@ -13,8 +13,10 @@ The pipeline writes one directory per build, e.g. `data/build/hyg41/`:
 | `stars.simbad.tsv` | *Enrichment:* SIMBAD names, object type, spectral type, RV, Teff/log g/[Fe/H], identifiers |
 | `planets.tsv` | *Enrichment:* known exoplanets and TESS candidates, with their host's record index |
 | `doubles.tsv` | *Enrichment:* double-star pairs of each star's system (WDS), with orbits (ORB6) |
-| `solar_system.tsv` | *Enrichment:* the Sun's planets, dwarf planets, large minor bodies and major moons |
-| `textures/` | *Enrichment:* global image maps of Solar System bodies |
+| `solar_system.tsv` | *Enrichment:* the Sun's planets, dwarf planets, notable small bodies and moons |
+| `exoplanet_styles.tsv` | *Enrichment:* the illustrative look of each kind of exoplanet (`planet_class`) |
+| `textures/` | *Enrichment:* global image maps of Solar System bodies, and the exoplanet style maps |
+| `shapes/` | *Enrichment:* shape models (meshes) of irregular Solar System bodies |
 | `stars.parquet` | Full canonical table, including stars with no distance (tooling only) |
 | `preview_*.png` | Quick-look images |
 
@@ -155,6 +157,9 @@ The catalogues name planets differently (`ups And b` / `ups And Ab`, `eps Eri b`
 | `eq_temp_k` | equilibrium temperature, K |
 | `insol_earth` | stellar flux received, relative to Earth |
 | `density_gcc` | bulk density, g/cm³ |
+| `radius_est_earth` | where `radius_earth` is empty: the radius estimated from the mass (Chen & Kipping 2017); a minimum mass gives a lower bound |
+| `eq_temp_est_k` | where `eq_temp_k` is empty: the equilibrium temperature estimated from the insolation, else from the host and orbit (below) |
+| `size_class`, `temp_class`, `planet_class` | the planet's class by size, by temperature, and the kind of world they make (below); empty for brown dwarfs and exocomets, or when nothing is known |
 | `host_sp_type`, `host_teff_k`, `host_radius_rsun`, `host_mass_msun`, `host_age_gyr`, `host_fe_h` | host star parameters from the planet source |
 | `sys_stars`, `sys_planets` | number of stars and planets in the system (`sys_planets` for TOIs counts that star's candidates) |
 | `circumbinary` | 1 if the planet orbits a binary |
@@ -163,6 +168,39 @@ The catalogues name planets differently (`ups And b` / `ups And Ab`, `eps Eri b`
 | `match` | `gaia`, `tic`, `hip`, `hd`, `name`, `position` or `none` |
 
 Any numeric column may be empty when the source does not give a value.
+
+**Classes** (`enrich/planet_classes.py`). The size class comes from the radius, or from `radius_est_earth`:
+
+| `size_class` | Radius (R⊕) | |
+|---|---|---|
+| `sub-Earth` | < 0.8 | small rocky worlds |
+| `Earth-size` | 0.8–1.25 | |
+| `super-Earth` | 1.25–1.75 | rocky, below the radius valley (Fulton et al. 2017) |
+| `mini-Neptune` | 1.75–4 | above the valley: a thick envelope of gas or water |
+| `Neptune-size` | 4–8 | |
+| `Saturn-size` | 8–12 | |
+| `Jupiter-size` | ≥ 12, or no radius and at least 0.3 Jupiter masses | |
+| `super-Jupiter` | at least 2 Jupiter masses, whatever the radius | |
+
+Near the valley a measured density decides: at 1.75–2.5 R⊕, denser than 4.5 g/cm³ is rocky (a super-Earth, e.g. 55 Cancri e); at 1.25–1.75 R⊕, less dense than 2.5 g/cm³ has an envelope (a mini-Neptune). The temperature class comes from `eq_temp_k`, or `eq_temp_est_k` = 278.6 K · S^¼ from the insolation S, else T★ √(R★ / 2a) (a from Kepler's law if only the period is known). Both assume zero albedo and full heat redistribution, as the archives do: `ultra-hot` ≥ 2000 K, `hot` 1000–2000, `warm` 350–1000, `temperate` 175–350 (the habitable zone, whichever albedo the archive assumed), `cold` < 175.
+
+`planet_class` combines them: rocky planets (sub-Earth to super-Earth) hotter than 1000 K are a `lava world`; otherwise `<temperature> small rocky world`, `<temperature> Earth-size world` or `<temperature> super-Earth`. Envelope planets are `<temperature> mini-Neptune` and `<temperature> Neptune` (ultra-hot counts as hot), and a cold Neptune is an `ice giant`. Giants are `<temperature> Saturn`, `<temperature> Jupiter` (e.g. `hot Jupiter`, `ultra-hot Jupiter`) and `<temperature> super-Jupiter`. With no temperature, the class is the size alone (`super-Earth`, `Jupiter`).
+
+### `exoplanet_styles.tsv`
+
+Written by the planets stage (`enrich/exo_maps.py`). No exoplanet's surface has been seen; the engine draws each planet with the illustrative map of its kind. One row per `planet_class` in `planets.tsv`:
+
+| Column | Meaning |
+|---|---|
+| `planet_class` | the class (`planets.tsv`) |
+| `style` | its style: `rock`, `rock_hazy` (temperate rocky worlds: a haze rim, no invented oceans), `ice` (cold rocky), `lava`, `ice_giant`, `neptune_temperate`, `neptune_warm`, `neptune_hot`, `jovian`, `saturnian`, `giant_warm` (white water clouds), `giant_hot` (dark), `giant_ultrahot` |
+| `texture` | the style's map in `textures/` (`exo_<style>.jpg`, equirectangular, longitude −180° at the left) |
+| `glow_texture`, `glow` | a map of light the planet gives off (molten cracks, a hot giant's thermal glow) and its strength; empty and 0 for none |
+| `albedo` | geometric albedo typical of the kind (Sudarsky et al. 2000 for giants), for the brightness of the planet's point |
+| `atmo_r`, `atmo_g`, `atmo_b`, `atmo` | atmosphere rim colour (linear RGB) and strength, as in `solar_system.tsv` |
+| `color_r`, `color_g`, `color_b` | the map's mean colour (sRGB), for the planet's point and before its map loads |
+
+The maps mix real Solar System terrain and cloud bands so that no source is recognisable: rocky styles mix Mercury's and the Moon's terrain (icy ones Europa's, Ganymede's and Callisto's) as the dwarf-planet maps are made; banded styles take Jupiter's, Saturn's or Neptune's band profile, move the bands in latitude, make their edges wavy and streaked, and colour them with a two-colour ramp for the kind. The engine turns and shades each planet's map from a seed, so no two planets of a kind look the same.
 
 ### `doubles.tsv`
 
@@ -190,33 +228,51 @@ AU values use one distance per system (its most luminous member's), so every mem
 
 ### `solar_system.tsv`
 
-One row per body: 8 planets, the 5 dwarf planets, 3 large asteroids, 4 large trans-Neptunian objects and the 22 largest moons. The Sun itself is the HYG record "Sol" and has no row. Each row gives orbital elements that place the body on any date, physical parameters, orientation and appearance. The engine propagates the elements to the viewing date and converts the positions to the Galactic frame above.
+One row per body (106): the 8 planets; the 5 dwarf planets; large and notable small bodies (asteroids visited by spacecraft or imaged by radar, Psyche, Lucy's Jupiter trojans, two centaurs, five comets visited by spacecraft, Arrokoth, large trans-Neptunian objects, the three interstellar objects); the 22 largest moons, notable small moons (Saturn's ring moons, co-orbitals and trojans, Hyperion, Phoebe, Pluto's small moons, inner moons of Jupiter and Neptune, Nereid); and moons of small bodies (Dimorphos, Menoetius, Dysnomia, Weywot, Vanth). The Sun itself is the HYG record "Sol" and has no row. Each row gives orbital elements that place the body on any date, physical parameters, orientation and appearance. The engine propagates the elements to the viewing date and converts the positions to the Galactic frame above.
 
 **Orbits.** Positions come from Keplerian elements that change linearly with time: element(t) = element + rate · (t − `epoch_jd`), with t a Julian date (TDB). Kepler's equation then gives the position in the reference plane (`frame`):
 
 - `ecliptic`: the mean ecliptic and equinox of J2000. Rotate by the obliquity ε = 23.43928° to the ICRF equator.
 - `laplace` and `equatorial`: a plane whose pole (ICRF) is `ref_pole_ra_deg`, `ref_pole_dec_deg`: a moon's local Laplace plane, or its planet's equator. The node is measured from the plane's ascending node on the ICRF equator, at RA = pole RA + 90°.
 
-Then convert from ICRS to Galactic with A_G′. The accuracies of the sources apply: planets to the ephemeris accuracy of JPL's Table 1 (arcminutes, 1800–2050); minor bodies from osculating elements, which drift slowly away from their epoch; moons from JPL's mean elements, with the plane, eccentricity, phase and mean motion refitted to JPL Horizons around 2026-01-01 (the moons' `epoch_jd`): within about 1° along the orbit for several years either side, except Mimas, whose resonance with Tethys makes it swing back and forth by tens of degrees over decades.
+Then convert from ICRS to Galactic with A_G′.
+
+A moon whose longitude librates in a resonance has a periodic term added to its mean anomaly: with w = 2π (t − `epoch_jd`) / `libration_period_d`, M(t) = `mean_anom_deg` + `mean_motion_deg_d` · (t − `epoch_jd`) + Σₖ₌₁³ (`libration_sink_deg` · sin kw + `libration_cosk_deg` · cos kw). These are Janus and Epimetheus (which swap orbits every four years), Tethys's and Dione's trojans (Telesto, Calypso, Helene, Polydeuces), Methone and Anthe (in resonance with Mimas) and Hyperion (with Titan). The columns are empty for every other body.
+
+An orbit with `ecc` > 1 is hyperbolic (the interstellar objects): `a_au` is negative, and `mean_anom_deg` is the hyperbolic mean anomaly M = e sinh H − H (H the hyperbolic anomaly), zero at perihelion and growing at `mean_motion_deg_d` = k / |a|^1.5; the position is a·(cosh H − e), |a|·√(e² − 1)·sinh H in the orbit plane.
+
+The accuracies of the sources apply:
+- **Planets:** to the ephemeris accuracy of JPL's Table 1 (arcminutes, 1800–2050).
+- **Minor bodies:** from osculating elements, which drift slowly away from their epoch.
+- **Moons:** from JPL's mean elements, with the plane, eccentricity, phase and mean motion refitted to JPL Horizons around 2026-01-01 (the moons' `epoch_jd`). Most are within about 1° along the orbit for several years either side. The exceptions:
+  - Mimas: its resonance with Tethys makes it swing back and forth by tens of degrees over decades.
+  - Methone, Anthe and Hyperion: within about 10°.
+  - Daphnis: Horizons' ephemeris ends with Cassini, so it is fitted a month before that (`epoch_jd` in December 2017).
+  - Nereid: Horizons' osculating elements (its orbit is too eccentric for the refit).
+  - Moons of small bodies: Horizons' satellite solutions, fitted the same way. Dimorphos is within a few degrees (its orbit precesses about oblate Didymos).
 
 | Column | Meaning |
 |---|---|
 | `id`, `name` | lower-case key and display name |
-| `kind` | `planet`, `dwarf planet`, `asteroid`, `trans-Neptunian object` or `moon` |
-| `parent` | the body it orbits: `sun`, or a planet's or dwarf planet's `id` |
-| `orbit_of` | `body`: the elements are the body's own orbit about `parent`. `barycentre`: they are the orbit of the barycentre of the body and its moons (Earth–Moon, Pluto–Charon). The body sits at the barycentre minus its moons' mass-weighted offsets |
+| `kind` | `planet`, `dwarf planet`, `asteroid`, `centaur`, `trans-Neptunian object`, `comet`, `interstellar object` or `moon` |
+| `category` | dynamical class of a body orbiting the Sun (below), or what sets a small moon apart (`F-ring shepherd`, `trojan of Dione (trailing, L5)`, `circumbinary (orbits Pluto and Charon)`, `DART impact target (2022)`, ...); empty for planets and major moons |
+| `parent` | the body it orbits: `sun`, or another row's `id` (a planet, dwarf planet, asteroid or trans-Neptunian object) |
+| `orbit_of` | `body`: the elements are the body's own orbit about `parent`'s centre. `barycentre`: for a body orbiting the Sun, they are the orbit of the barycentre of the body and its moons (Earth–Moon, Pluto–Charon, Orcus–Vanth, Patroclus–Menoetius), and the body sits at the barycentre minus its moons' mass-weighted offsets; for a moon (Nix, Hydra, Kerberos, Styx), they are its orbit about that barycentre of its parent's system |
 | `frame`, `ref_pole_ra_deg`, `ref_pole_dec_deg` | reference plane of the elements (above) |
 | `epoch_jd` | epoch of the elements, Julian date (TDB) |
 | `a_au`, `ecc`, `incl_deg`, `node_deg`, `peri_deg`, `mean_anom_deg` | semi-major axis (AU), eccentricity, inclination, longitude of the ascending node, argument of periapsis, mean anomaly, at the epoch |
 | `a_rate_au_d`, `ecc_rate_d`, `incl_rate_deg_d`, `node_rate_deg_d`, `peri_rate_deg_d` | rates of change per day |
 | `mean_motion_deg_d` | rate of the mean anomaly, degrees per day |
+| `libration_period_d`, `libration_sin1_deg` … `libration_cos3_deg` | a resonant moon's periodic term in the mean anomaly (above); empty for other bodies |
 | `radius_km`, `eq_radius_km` | mean and equatorial radius |
-| `shape_a_km`, `shape_b_km`, `shape_c_km` | triaxial semi-axes along the body's x (prime meridian), y and z (pole) axes, for a body drawn as an ellipsoid (Haumea, from the 2017 occultation); empty for a sphere |
+| `shape_a_km`, `shape_b_km`, `shape_c_km` | half-extents along the body's x (prime meridian), y and z (pole) axes. With a `shape_file`, those of the mesh. Otherwise the triaxial ellipsoid the body is drawn as: Haumea (2017 occultation), Pluto's small moons (Weaver et al. 2016), and NAIF's radii for Saturn's smallest moons and Psyche. Empty for a sphere |
+| `shape_file` | the body's mesh in `shapes/` (below); empty if none. `radius_km` is then the mesh's volume-equivalent radius |
 | `mass_kg` | mass (empty if unknown) |
 | `albedo`, `abs_mag` | geometric albedo; absolute magnitude H (planets: V(1,0)) |
 | `rot_period_h` | sidereal rotation period, hours; negative for retrograde rotation |
-| `pole_ra_deg`, `pole_dec_deg`, `w0_deg`, `w_rate_deg_d` | IAU rotation model (constant terms): north pole (ICRF) and prime meridian W = W0 + rate · (JD − 2451545.0). Haumea's is not IAU: the pole of its ring, with an unknown meridian |
-| `synchronous` | 1: a moon with no IAU model, which keeps one face to its planet |
+| `pole_ra_deg`, `pole_dec_deg`, `w0_deg`, `w_rate_deg_d` | rotation model (constant terms): north pole (ICRF) and prime meridian W = W0 + rate · (JD − 2451545.0). With no pole, the engine spins the body at `w_rate_deg_d` about its orbit's pole |
+| `synchronous` | 1: a moon with no rotation model, which keeps one face to its parent |
+| `rotation_model` | where the rotation comes from. `IAU`: the WGCCRE table (Haumea's is the pole of its ring, with an unknown meridian). `IAU (NAIF PCK)`: NAIF's pck00011, the same models with their radii (small moons, visited asteroids and comets). `published pole and period`: Bennu, Ryugu, Didymos, Arrokoth, whose prime meridian is the shape model's own but whose phase on a date is unknown. `synchronous`. `approximate`: the orbit's pole and the light-curve period. `chaotic`: Hyperion, tumbling, drawn without spin. `unknown`: no period |
 | `color_r`, `color_g`, `color_b` | mean colour (sRGB, 0–255): from the image map, or from published photometry |
 | `texture` | global image map in `textures/` (equirectangular, planetocentric east longitude −180° at the left edge, 0 at the centre); empty if no map exists |
 | `texture_synthetic` | 1: the map is illustrative, synthesized from Pluto's and Triton's terrain (below); 0: a real map |
@@ -225,7 +281,36 @@ Then convert from ICRS to Galactic with A_G′. The accuracies of the sources ap
 | `atmo_r`, `atmo_g`, `atmo_b`, `atmo_strength` | atmosphere rim colour (linear RGB) and strength; empty if none |
 | `source` | where the row's data came from |
 
-Bodies without a real map are drawn in their mean colour, except the trans-Neptunian dwarf planets (Eris, Makemake, Haumea, Gonggong, Quaoar, Orcus, Sedna). No spacecraft has imaged them, and they are given illustrative maps (`texture_synthetic` = 1, labelled as such in the engine). Each one is mixed from Pluto's and Triton's real mosaics, the only bodies of the kind seen up close. Twelve copies, each turned by its own random rotation and bent by a little noise, are blended by a smooth noise mask, using only each mosaic's imaged, detailed parts. The mix is then tinted to the body's photometric mean colour, with a per-body contrast (Eris's frost is nearly uniform). The random numbers come from the body's name, so the maps are the same on every build (`enrich/solar_synth.py`). Other bodies without a map (the large asteroids Pallas and Hygiea, Proteus) stay in their mean colour.
+Bodies without a real map are drawn in their mean colour, except the trans-Neptunian dwarf planets (Eris, Makemake, Haumea, Gonggong, Quaoar, Orcus, Sedna). No spacecraft has imaged them, and they are given illustrative maps (`texture_synthetic` = 1, labelled as such in the engine). Each one is mixed from Pluto's and Triton's real mosaics, the only bodies of the kind seen up close. Twelve copies, each turned by its own random rotation and bent by a little noise, are blended by a smooth noise mask, using only each mosaic's imaged, detailed parts. The mix is then tinted to the body's photometric mean colour, with a per-body contrast (Eris's frost is nearly uniform). The random numbers come from the body's name, so the maps are the same on every build (`enrich/solar_synth.py`). Other bodies without a map (the large asteroids Pallas and Hygiea, the small bodies and small moons) stay in their mean colour. For the small bodies this comes from their taxonomic type (S: tan, C and B: dark grey, comet nuclei: near-black, Arrokoth: red).
+
+**Categories** of bodies orbiting the Sun (`category`) start from the Small-Body Database's orbit class:
+- Near-Earth asteroids: Atira, Aten, Apollo or Amor.
+- Mars-crossers.
+- The main belt, split at the Kirkwood gaps: `inner` (< 2.5 AU), `middle` (< 2.82 AU) and `outer`; Hildas (3.7–4.2 AU) and Cybeles (3.27–3.7 AU) are taken from it.
+- Jupiter trojans: `leading, L4` or `trailing, L5`, by mean longitude relative to Jupiter's.
+- Centaurs.
+- Jupiter-family, Halley-type, Encke-type and long-period comets.
+- Interstellar objects (hyperbolic orbits).
+- Trans-Neptunian objects:
+  - plutinos (a 39–40 AU, 3:2 resonance with Neptune) and twotinos (47.4–48.4 AU, 2:1);
+  - the classical Kuiper belt (a 40–47.4 AU, e < 0.24), `cold` if i < 5° and e < 0.1, else `hot`;
+  - the `scattered disc` (perihelion under 40 AU);
+  - `detached` objects, and `sednoid`s (perihelion beyond 50 AU).
+
+**Shape models** (`shapes/<id>.obj`, `enrich/solar_shapes.py`) are Wavefront OBJ:
+- Format: `v x y z` lines, then `f i j k` triangles, with vertices numbered from 1.
+- Frame and units: kilometres in the body-fixed frame of the rotation model (x toward the prime meridian, z toward the north pole, y 90° east), so the mesh turns with `pole_ra_deg` … `w_rate_deg_d`, or as a synchronous moon facing its parent.
+- Winding: triangles are counter-clockwise seen from outside.
+- Size: about 2,700 to 50,000 triangles each.
+
+There are 41, from the PDS Small Bodies Node and JAXA:
+- Saturn's small moons (Thomas et al. 2018, Cassini); Phoebe, Phobos, Eros and Itokawa (Gaskell).
+- Deimos, Ida, Gaspra and Mathilde (Thomas); Amalthea, Thebe, Larissa, Proteus and Halley (Stooke).
+- Lutetia and Šteins (Rosetta); Tempel 1 and Hartley 2 (Deep Impact); Wild 2 (Stardust); 67P (Rosetta).
+- Ryugu (Hayabusa2); Didymos and Dimorphos (DART); Arrokoth (New Horizons).
+- Bennu, Apophis, Toutatis, Geographos, Castalia, Golevka and Kleopatra (radar).
+
+Grid models (a radius on a latitude–longitude grid) become a closed mesh with one vertex at each pole. Their longitudes are read east- or west-positive as each source states (Stooke: west for planetary satellites, east for asteroids and comets). Deimos's west-positive longitudes are assumed.
 
 The planets' and the Moon's maps are Solar System Scope's 2k maps. The moons', dwarf planets' and asteroids' maps (`<id>_map.jpg`, at most 2048 × 1024) are made from the USGS Astrogeology and NASA/JPL mission mosaics (Voyager, Galileo, Cassini, New Horizons, Dawn, Viking): shifted to the longitude convention above, unimaged areas filled with the imaged surface's mean, and each band scaled so the area-weighted mean is the body's photometric mean colour (which tints the greyscale mosaics). Voyager saw only the southern hemispheres of Uranus's moons and of Triton, and New Horizons could not see Pluto's and Charon's far south (then in winter night); the rest is that flat mean. Titan has none: its surface maps are taken in the infrared, through haze the eye cannot see past.
 
