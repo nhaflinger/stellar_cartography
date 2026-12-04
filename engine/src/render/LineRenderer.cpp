@@ -55,7 +55,7 @@ void LineRenderer::flush(rhi::CommandList& cmd, rhi::Texture* target) {
     u.viewportWidth = float(view_.width);
     u.viewportHeight = float(view_.height);
 
-    cmd.beginRenderPass({.colorTarget = target, .load = rhi::LoadOp::Load});
+    cmd.beginRenderPass({.colorTarget = target, .load = rhi::LoadOp::Load, .label = "lines"});
     cmd.setPipeline(pipeline_.get());
     cmd.setBuffer(rhi::ShaderStage::Vertex, kLineBufSegments, buf.get());
     cmd.setBytes(rhi::ShaderStage::Vertex, kLineBufUniforms, &u, sizeof u);

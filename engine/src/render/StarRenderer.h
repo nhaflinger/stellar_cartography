@@ -51,6 +51,7 @@ private:
     std::unique_ptr<rhi::RenderPipeline> tonemapPipeline_;
     std::unique_ptr<rhi::RenderPipeline> surfacePipeline_;
     std::array<std::unique_ptr<rhi::Buffer>, 3> surfaceRing_;
+    std::unique_ptr<rhi::Texture> granulation_;  // 3D, tileable: convection cells for star surfaces
     size_t surfaceRingIndex_ = 0;
     Bloom bloom_;
     std::unique_ptr<rhi::Buffer> stars_;

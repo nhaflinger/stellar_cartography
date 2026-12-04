@@ -92,7 +92,7 @@ void TextRenderer::flush(rhi::CommandList& cmd, rhi::Texture* target) {
     std::memcpy(buf->mapped(), vertices_.data(), bytes);
 
     TextUniforms u{float(viewportWidth_), float(viewportHeight_), float(atlas_.width), float(atlas_.height)};
-    cmd.beginRenderPass({.colorTarget = target, .load = rhi::LoadOp::Load});
+    cmd.beginRenderPass({.colorTarget = target, .load = rhi::LoadOp::Load, .label = "text and panels"});
     cmd.setPipeline(pipeline_.get());
     cmd.setBuffer(rhi::ShaderStage::Vertex, kTextBufVertices, buf.get());
     cmd.setBytes(rhi::ShaderStage::Vertex, kTextBufUniforms, &u, sizeof u);

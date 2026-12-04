@@ -105,7 +105,7 @@ void FlightRibbon::draw(rhi::CommandList& cmd, rhi::Texture* target, const View&
     u.colorR = red, u.colorG = green, u.colorB = blue;
     u.time = time;
 
-    cmd.beginRenderPass({.colorTarget = target, .load = rhi::LoadOp::Load});
+    cmd.beginRenderPass({.colorTarget = target, .load = rhi::LoadOp::Load, .label = "route ribbon"});
     cmd.setPipeline(pipeline_.get());
     cmd.setBuffer(rhi::ShaderStage::Vertex, kRibbonBufVertices, buf.get());
     cmd.setBytes(rhi::ShaderStage::Vertex, kRibbonBufUniforms, &u, sizeof u);

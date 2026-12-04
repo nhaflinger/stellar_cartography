@@ -61,6 +61,7 @@ struct Options {
     bool doubleClick = false;
     std::string flyTo;           // testing: fly to this star from the start view on frame 3
     bool routeTravel = false;    // start with the plotted-route travel style (T toggles)
+    double dateDays = NAN;       // --date: days since J2000.0 (default: now)
     std::string find;            // testing: run a star-browser search (results logged with SC_FRAME_LOG)
     std::vector<std::pair<int, char>> keys;  // testing: key presses "g@10,v@20" (key at frame)
 };
@@ -137,11 +138,22 @@ void drawSelectionMarker(TextRenderer& text, const View& view, const DVec3& worl
         }
 }
 
+// Days from J2000.0 (2000-01-01 12:00) to 00:00 UTC on a Gregorian date (Hinnant's algorithm).
+double daysSinceJ2000(int y, int m, int d) {
+    y -= m <= 2;
+    const int era = (y >= 0 ? y : y - 399) / 400;
+    const int yoe = y - era * 400;
+    const int doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    const long unixDays = long(era) * 146097 + doe - 719468;
+    return double(unixDays) - 10957.5;  // 1970-01-01 -> 2000-01-01 12:00
+}
+
 void printUsage() {
     std::puts(
         "usage: stellar [--data FILE.scst] [--view sol|local|top|sun] [--fullscreen] [--no-vsync] [--show-help]\n"
         "               [--select STAR] [--goto STAR] [--fly STAR] [--travel reticle|route]\n"
-        "               [--frames N] [--screenshot FILE.png]");
+        "               [--date YYYY-MM-DD] [--frames N] [--screenshot FILE.png]");
 }
 
 Options parseArgs(int argc, char** argv) {
@@ -168,6 +180,12 @@ Options parseArgs(int argc, char** argv) {
             o.routeTravel = v == "route";
         }
         else if (a == "--find") { o.find = next(); }
+        else if (a == "--date") {
+            int y = 0, m = 0, d = 0;
+            std::string v = next();
+            if (std::sscanf(v.c_str(), "%d-%d-%d", &y, &m, &d) != 3) { printUsage(); std::exit(2); }
+            o.dateDays = daysSinceJ2000(y, m, d);
+        }
         else if (a == "--keys") {
             std::string list = next();
             for (size_t p = 0; p < list.size();) {
@@ -309,6 +327,23 @@ int run(const Options& opt) {
     camera.snap();
     bool autoGainOn = true;
     ResolvedStars resolved;
+    // Magnetically active stars (heavily spotted on close approach): SIMBAD's flare-star, BY Dra,
+    // RS CVn and T Tauri types, or a K/M dwarf with emission lines ("e", e.g. Proxima's M5.5Ve).
+    resolved.active.assign(catalog.stars.size(), 0);
+    for (uint32_t i = 0; i < catalog.stars.size(); ++i) {
+        const data::SimbadInfo* sb = extras.simbad(i);
+        if (sb && (sb->otype == "BY*" || sb->otype == "Fl*" || sb->otype == "Er*" || sb->otype == "RS*" || sb->otype == "TT*")) {
+            resolved.active[i] = 1;
+            continue;
+        }
+        std::string sp = sb && !sb->spType.empty() ? sb->spType : i < starInfo.size() ? starInfo[i].spectralType : "";
+        if (sp.rfind("d", 0) == 0 || sp.rfind("sd", 0) == 0) sp = sp.substr(sp[0] == 's' ? 2 : 1);
+        if (!sp.empty() && (sp[0] == 'K' || sp[0] == 'M') && sp.find('e', 1) != std::string::npos &&
+            sp.find('I') == std::string::npos)  // not a giant
+            resolved.active[i] = 1;
+    }
+    if (std::getenv("SC_FRAME_LOG"))
+        std::fprintf(stderr, "active stars: %zu\n", size_t(std::count(resolved.active.begin(), resolved.active.end(), 1)));
     uint32_t selected = kNoStar;
     uint32_t lastApproach = kNoStar;  // destination of the last reticle approach
     uint32_t companionsFor = kNoStar;  // selection the companion list below was built for
@@ -430,6 +465,10 @@ int run(const Options& opt) {
     View lastView{};
     float lastGain = 0;
     double clockSeconds = 0;
+    // The date star surfaces evolve by (spots, activity cycles, granules): now, or --date.
+    const double startDays = std::isnan(opt.dateDays)
+                                 ? std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count() / 86400.0 - 10957.5
+                                 : opt.dateDays;
     double frameDt = 1.0 / 60.0;
     HudState hud;
     window->setHelp("Stellar Cartography — Controls", helpSections());
@@ -452,7 +491,7 @@ int run(const Options& opt) {
         double dt = frameClock.tick(std::chrono::duration<double>(now.time_since_epoch()).count(),
                                     window->refreshInterval(), opt.vsync);
         static const bool frameLog = std::getenv("SC_FRAME_LOG") != nullptr;
-        if (frameLog) std::fprintf(stderr, "frame %d raw_ms %.3f dt_ms %.3f flying %d dist %.4g phase %d t %.3f gain %.3f\n", frame, rawDt * 1000, dt * 1000, camera.flying(), camera.current.distance, camera.flightPhase(), camera.flightClock(), autoGain(camera.exposureDistance(), true));
+        if (frameLog) std::fprintf(stderr, "frame %d raw_ms %.3f dt_ms %.3f flying %d dist %.4g phase %d t %.3f gain %.3f gpu_ms %.3f\n", frame, rawDt * 1000, dt * 1000, camera.flying(), camera.current.distance, camera.flightPhase(), camera.flightClock(), autoGain(camera.exposureDistance(), true), device->lastGpuMilliseconds());
 
         // ---- input -------------------------------------------------------------------
         // Scripted runs (--frames) ignore real input, so a stray scroll or click can't disturb them.
@@ -562,7 +601,8 @@ int run(const Options& opt) {
         float gain = autoGain(camera.exposureDistance(), autoGainOn);
         resolved.update(view, catalog, renderer.settings.saturation,
                         StarLightModel{renderer.settings.magReference + gain, renderer.settings.exposure,
-                                       renderer.settings.pointSizeMin * view.pixelScale});
+                                       renderer.settings.pointSizeMin * view.pixelScale},
+                        clockSeconds, startDays + clockSeconds / 86400.0);
         lastView = view;
         lastGain = gain;
         if (frameLog && selected != kNoStar) {

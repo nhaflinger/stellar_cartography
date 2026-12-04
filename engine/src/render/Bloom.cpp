@@ -38,7 +38,8 @@ void Bloom::ensureLevels(uint32_t width, uint32_t height) {
     }
 }
 
-void Bloom::apply(rhi::CommandList& cmd, rhi::Texture* hdr) {
+void Bloom::apply(rhi::CommandList& cmd, rhi::Texture* hdr, const BloomDisks* disks) {
+    const BloomDisks none{};
     ensureLevels(hdr->width(), hdr->height());
     if (levels_.empty()) return;
 
@@ -46,10 +47,11 @@ void Bloom::apply(rhi::CommandList& cmd, rhi::Texture* hdr) {
         BloomUniforms u{1.0f / float(src->width()), 1.0f / float(src->height()), float(dst->width()),
                         float(dst->height()), radius, src == hdr ? maxLuminance : 0.0f, falloff,
                         src == hdr ? threshold : 0.0f};
-        cmd.beginRenderPass({.colorTarget = dst, .load = load});
+        cmd.beginRenderPass({.colorTarget = dst, .load = load, .label = "bloom"});
         cmd.setPipeline(pipe);
         cmd.setTexture(rhi::ShaderStage::Fragment, 0, src);
         cmd.setBytes(rhi::ShaderStage::Fragment, 0, &u, sizeof u);
+        if (src == hdr) cmd.setBytes(rhi::ShaderStage::Fragment, 1, disks ? disks : &none, sizeof(BloomDisks));
         cmd.draw(rhi::PrimitiveTopology::Triangle, 3);
         cmd.endRenderPass();
     };

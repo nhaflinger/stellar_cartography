@@ -76,9 +76,24 @@ struct BloomUniforms {
     float threshold;                      // first downsample: only light above this luminance glows
 };
 
+// Close-up stars are drawn stopped down to display brightness, far below their real surface
+// brightness, so on their own they barely bloom. The first bloom downsample multiplies the light
+// inside these disks by `boost` before thresholding, so a resolved star glares like the bright
+// thing it is without making the starfield's glow any stronger.
+struct BloomDisks {
+    float count;
+    float _pad[3];
+    float disk[SC_MAX_RESOLVED][4];  // centre x, y (uv), radius (fraction of the image height), boost; the shape comes from the HDR alpha
+};
+
 enum SurfaceBufferIndex { kSurfBufInstances = 0, kSurfBufUniforms = 1 };
 
-// A star close enough to be drawn as a resolved sphere.
+#define SC_MAX_SPOTS 24
+#define SC_MAX_PROMS 6
+
+// A star close enough to be drawn as a resolved sphere. Its spots and prominences are worked out
+// on the CPU each frame (from the star and the date) and listed here, already rotated and with
+// those on the far side culled, so the shader only measures distances to them.
 struct SurfaceInstance {
     float centerX, centerY, centerZ;  // camera-relative, parsecs (computed in double on the CPU)
     float radius;                     // parsecs
@@ -87,12 +102,27 @@ struct SurfaceInstance {
     float surfaceRadiance;            // HDR radiance at disk centre
     float coronaStrength;             // relative to surface radiance
     float seed;                       // per-star variation for surface detail
-    float _pad0;
+    float granScale;                  // granulation texture tiles per unit of surface normal
+    float limbR, limbG, limbB;        // limb-darkening coefficient per channel (I = 1 - u(...))
+    float granContrast;               // rms intensity contrast of granulation (0 = none)
+    float axisX, axisY, axisZ;        // rotation axis (unit)
+    float spin;                       // rotation angle now, radians
+    float activity;                   // 0..1: sunspot coverage now (includes the activity cycle)
+    float granPhase;                  // granulation turnover phase (cycles, from the date)
+    float granBlur;                   // mip bias: softens cell edges (giants' cells are diffuse)
+    float beltLat;                    // spot belt latitude now, radians; < 0: spots at any latitude
+    float spotLifeDays;               // typical spot lifetime, days
+    float spotCount;                  // spots listed below
+    float promCount;                  // prominences listed below
+    float promTop;                    // highest any prominence (or its wisps) reaches, radii above the limb
+    float spots[SC_MAX_SPOTS][4];     // centre direction (camera-relative axes, unit), radius (radians)
+    float proms[SC_MAX_PROMS][8];     // loop centre position angle (rad, in the shader's e1/e2 frame), -, -, half-span (rad); height (radii), strength, noise seed, strands
 };
 
 struct SurfaceUniforms {
     sc_float4x4 viewProj;
     float pixelAngle;  // radians per pixel (vertical)
-    float time;        // seconds
-    float _pad0, _pad1;
+    float time;        // seconds of viewing (unused by the surface; rotation is precomputed)
+    float days;        // the date: days since J2000.0 (spots and prominences are listed per star by the CPU)
+    float _pad0;
 };

@@ -50,6 +50,8 @@ public:
 
 struct TextureDesc {
     uint32_t width = 0, height = 0;
+    uint32_t depth = 1;       // > 1: a 3D texture
+    bool mipmapped = false;   // full mip chain, generated on upload
     PixelFormat format = PixelFormat::Undefined;
     uint32_t usage = TextureUsage::ShaderRead;
     std::string debugName;
@@ -99,6 +101,7 @@ struct RenderPassDesc {
     Texture* colorTarget = nullptr;
     LoadOp load = LoadOp::Clear;
     ClearColor clear;
+    const char* label = nullptr;  // shown in GPU profilers (Instruments, xctrace)
 };
 
 class CommandList {
@@ -133,6 +136,8 @@ public:
 
     // Blocks until a frame slot is free (bounded frames in flight), then opens a command list.
     virtual std::unique_ptr<CommandList> beginCommandList() = 0;
+    // GPU execution time of the most recently completed command list, milliseconds (0 if none yet).
+    virtual double lastGpuMilliseconds() const { return 0.0; }
     virtual void waitIdle() = 0;
 
     // Synchronous CPU -> GPU copy of a whole texture (font atlases, lookup tables).
