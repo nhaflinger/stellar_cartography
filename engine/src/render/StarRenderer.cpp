@@ -143,15 +143,27 @@ void StarRenderer::setCatalog(const data::StarCatalog& catalog, uint32_t movingF
             b = device_.createBuffer({.size = movingCount_ * sizeof(data::StarRecord),
                                       .memory = rhi::MemoryUsage::CpuToGpu,
                                       .debugName = "moving records"});
-        updateMoving(catalog);
+        updateMoving(catalog, {}, [&](uint32_t i) {
+            const auto& s = catalog.stars[i];
+            return DVec3{double(s.x), double(s.y), double(s.z)};
+        });
     }
 }
 
-void StarRenderer::updateMoving(const data::StarCatalog& catalog) {
+void StarRenderer::updateMoving(const data::StarCatalog& catalog, const DVec3& eye,
+                                const std::function<DVec3(uint32_t)>& position) {
     if (movingCount_ == 0 || catalog.stars.size() != size_t(fixedCount_) + movingCount_) return;
     moving_ = movingRing_[movingRingIndex_].get();
     movingRingIndex_ = (movingRingIndex_ + 1) % movingRing_.size();
-    std::memcpy(moving_->mapped(), catalog.stars.data() + fixedCount_, movingCount_ * sizeof(data::StarRecord));
+    auto* out = static_cast<data::StarRecord*>(moving_->mapped());
+    for (uint32_t k = 0; k < movingCount_; ++k) {
+        data::StarRecord r = catalog.stars[fixedCount_ + k];
+        if (r.absMag < 90.0f) {  // hidden records keep their place
+            const DVec3 rel = position(fixedCount_ + k) - eye;
+            r.x = float(rel.x), r.y = float(rel.y), r.z = float(rel.z);
+        }
+        out[k] = r;
+    }
 }
 
 void StarRenderer::ensureHdrTarget(uint32_t width, uint32_t height) {
@@ -194,6 +206,7 @@ void StarRenderer::render(rhi::CommandList& cmd, const View& view, rhi::Texture*
     }
     if (moving_) {  // second batch: vertex_id runs on from the fixed records, so it is still the catalogue index
         u.recordBase = fixedCount_;
+        u.cameraPos = u.cameraPosLow = {0.0f, 0.0f, 0.0f, 0.0f};  // the moving records are eye-relative
         cmd.setPipeline(starPipeline_.get());
         cmd.setBuffer(rhi::ShaderStage::Vertex, kStarBufRecords, moving_);
         cmd.setBytes(rhi::ShaderStage::Vertex, kStarBufUniforms, &u, sizeof u);
@@ -223,7 +236,20 @@ void StarRenderer::render(rhi::CommandList& cmd, const View& view, rhi::Texture*
         cmd.setTexture(rhi::ShaderStage::Fragment, 0, granulation_.get());
         cmd.draw(rhi::PrimitiveTopology::Triangle, 6, 0, uint32_t(inst.size()));
     }
-    if (planets) planets->draw(cmd, view);
+    if (planets && planets->needsDepth()) {
+        // Shape models are depth-tested: a second pass over the same target, with a depth buffer.
+        cmd.endRenderPass();
+        if (!depth_ || depth_->width() != hdr_->width() || depth_->height() != hdr_->height())
+            depth_ = device_.createTexture({.width = hdr_->width(),
+                                            .height = hdr_->height(),
+                                            .format = rhi::PixelFormat::Depth32Float,
+                                            .usage = rhi::TextureUsage::RenderTarget,
+                                            .debugName = "body depth"});
+        cmd.beginRenderPass({.colorTarget = hdr_.get(), .load = rhi::LoadOp::Load, .depthTarget = depth_.get(), .label = "bodies"});
+        planets->draw(cmd, view);
+    } else if (planets) {
+        planets->draw(cmd, view);
+    }
     cmd.endRenderPass();
 
     bloom_.falloff = settings.bloomFalloff;

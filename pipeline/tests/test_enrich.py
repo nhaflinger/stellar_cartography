@@ -273,3 +273,215 @@ def test_synthetic_surface_is_repeatable_tinted_and_varied():
     blocks = rel.reshape(h // 8, 8, w // 8, 8).std(axis=(1, 3))
     assert blocks.min() > 0.02
     assert not np.array_equal(a, synthesize("Other", sources, (200, 150, 100), 0.8, w=w))
+
+
+def test_parse_pck_keeps_the_last_assignment_and_skips_text():
+    from sc_pipeline.enrich.solar import parse_pck, pck_radii, pck_rotation
+
+    text = r"""Text outside data blocks: BODY1_RADII = ( 9 9 9 ) is ignored.
+\begindata
+   BODY807_POLE_RA = ( 299.36 0. 0. )
+   BODY807_POLE_DEC = ( 43.45 0. 0. )
+   BODY807_PM = ( 179.41 +649.0534470 0. )
+   BODY807_RADII = ( 104 --- 89 )
+\begintext
+More text.
+\begindata
+   BODY807_RADII = ( 96 96 96 )
+   BODY2000433_RADII = ( 1.7D1 5.5 5.5 )
+"""
+    pck = parse_pck(text)
+    assert "BODY1_RADII" not in pck
+    assert pck_radii(pck, "807") == (96.0, 96.0, 96.0) and pck_radii(pck, "2000433") == (17.0, 5.5, 5.5)
+    assert pck_rotation(pck, "807") == (299.36, 43.45, 179.41, 649.0534470)
+    assert pck_rotation(pck, "2000433") is None
+
+
+def test_sbdb_object_naif_ids_and_hyperbolic_motion():
+    from sc_pipeline.enrich.solar import sbdb_elements, sbdb_object
+
+    eros = {"object": {"kind": "an", "spkid": "20000433", "orbit_class": {"code": "AMO"}}}
+    assert sbdb_object(eros) == {"kind": "an", "orbit_class": "AMO", "spkid": "2000433"}
+    assert sbdb_object({"object": {"kind": "cn", "spkid": "1000012", "orbit_class": {"code": "JFc"}}})["spkid"] == "1000012"
+    # A hyperbolic orbit without n or ma: n = k / |a|^1.5, M from the time of perihelion.
+    js = {"orbit": {"epoch": "2460000.5", "elements": [
+        {"name": "a", "value": "-1.0"}, {"name": "e", "value": "1.2"}, {"name": "i", "value": "120"},
+        {"name": "om", "value": "24"}, {"name": "w", "value": "241"}, {"name": "tp", "value": "2459990.5"}]}}
+    el = sbdb_elements(js)
+    assert abs(el["mean_motion_deg_d"] - 0.9856076686) < 1e-9
+    assert abs(el["mean_anom_deg"] - 9.856076686) < 1e-6
+
+
+def test_small_body_categories():
+    from sc_pipeline.enrich.solar import classify
+
+    def el(a, e, i=5.0, node=0.0, peri=0.0, ma=0.0):
+        return {"a_au": a, "ecc": e, "incl_deg": i, "node_deg": node, "peri_deg": peri, "mean_anom_deg": ma}
+
+    assert classify("Ida", "an", "MBA", el(2.86, 0.05), 0.0) == ("asteroid", "outer main belt")
+    assert classify("Gaspra", "an", "MBA", el(2.21, 0.17), 0.0) == ("asteroid", "inner main belt")
+    assert classify("Hilda", "an", "OMB", el(3.97, 0.14), 0.0)[1] == "Hilda (3:2 resonance with Jupiter)"
+    assert classify("Eros", "an", "AMO", el(1.46, 0.22), 0.0)[1] == "near-Earth asteroid (Amor)"
+    # Trojans: L4 leads Jupiter by about 60 degrees, L5 trails it.
+    assert classify("T", "an", "TJN", el(5.2, 0.1, ma=70.0), 10.0)[1] == "Jupiter trojan (leading, L4)"
+    assert classify("T", "an", "TJN", el(5.2, 0.1, ma=310.0), 10.0)[1] == "Jupiter trojan (trailing, L5)"
+    assert classify("Chiron", "an", "CEN", el(13.7, 0.38), 0.0) == ("centaur", "centaur")
+    assert classify("Pluto", "an", "TNO", el(39.6, 0.25, 17.0), 0.0) == ("dwarf planet", "plutino (3:2 resonance with Neptune)")
+    assert classify("Arrokoth", "an", "TNO", el(44.1, 0.04, 2.4), 0.0)[1] == "cold classical Kuiper belt"
+    assert classify("Haumea", "an", "TNO", el(43.1, 0.19, 28.2), 0.0) == ("dwarf planet", "hot classical Kuiper belt")
+    assert classify("Eris", "an", "TNO", el(67.9, 0.44, 44.0), 0.0)[1] == "scattered disc"
+    assert classify("Sedna", "an", "TNO", el(544.0, 0.86, 11.9), 0.0)[1] == "sednoid (detached)"
+    assert classify("67P", "cn", "JFc", el(3.46, 0.64), 0.0) == ("comet", "Jupiter-family comet")
+    assert classify("1I", "au", "HYA", el(-1.27, 1.2), 0.0)[0] == "interstellar object"
+
+
+def test_fit_libration_recovers_a_periodic_term():
+    """A moon whose true longitude librates (period 790 d, 26 deg) and whose refitted mean motion is
+    a little off: the offset, rate and term are recovered."""
+    import math
+
+    import numpy as np
+
+    from sc_pipeline.enrich.solar import REFIT_EPOCH_JD, fit_libration, phase_error_deg, position_icrs
+
+    base = {"frame": "ecliptic", "ref_pole_ra_deg": math.nan, "ref_pole_dec_deg": math.nan,
+            "epoch_jd": REFIT_EPOCH_JD, "a_au": 0.0025, "ecc": 0.0, "incl_deg": 0.2, "node_deg": 10.0,
+            "peri_deg": 0.0, "mean_anom_deg": 30.0, "a_rate_au_d": 0.0, "ecc_rate_d": 0.0, "incl_rate_deg_d": 0.0,
+            "node_rate_deg_d": 0.0, "peri_rate_deg_d": 0.0, "mean_motion_deg_d": 131.53}
+    true = dict(base, libration_period_d=790.0, libration_sin1_deg=20.0, libration_cos1_deg=-16.0,
+                libration_sin2_deg=0.0, libration_cos2_deg=0.0, libration_sin3_deg=1.5, libration_cos3_deg=0.0)
+    guess = dict(base, mean_anom_deg=25.0, mean_motion_deg_d=131.5302)
+    fit = fit_libration(guess, lambda jds: np.array([position_icrs(true, jd) for jd in jds]))
+    assert abs(fit["libration_period_d"] - 790.0) <= 2.0
+    for jd in np.arange(REFIT_EPOCH_JD - 5000, REFIT_EPOCH_JD, 137.0):
+        assert abs(phase_error_deg(fit, jd, position_icrs(true, jd))) < 0.5
+
+
+def test_horizons_ephemeris_end():
+    from sc_pipeline.enrich.solar import _epoch_jd, horizons_ephemeris_end
+
+    msg = 'Horizons gave no vectors for 635: \nNo ephemeris for target "Daphnis" after A.D. 2018-JAN-17 00:00:00.0000 TDB'
+    assert horizons_ephemeris_end(msg) == _epoch_jd("2018-01-17")
+    assert horizons_ephemeris_end("some other error") is None
+
+
+# ---- shape models -------------------------------------------------------------------------
+
+def _tetra():
+    v = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    f = np.array([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]])  # outward
+    return v, f
+
+
+def test_shape_readers_agree_and_wind_outward():
+    from sc_pipeline.enrich.solar_shapes import clean, read_obj, read_plate, read_vertfacet, read_vrml, signed_volume
+
+    v, f = _tetra()
+    inward = f[:, ::-1]
+    plate = "4 4\n" + "".join(f"{x} {y} {z}\n" for x, y, z in v) + "".join(f"{a} {b} {c}\n" for a, b, c in inward)
+    vertfacet = "4\n" + "".join(f"{k + 1} {x} {y} {z}\n" for k, (x, y, z) in enumerate(v)) + "4\n" + \
+        "".join(f"{k + 1} {a + 1} {b + 1} {c + 1}\n" for k, (a, b, c) in enumerate(f))
+    obj = "# c\n" + "".join(f"v {x} {y} {z}\n" for x, y, z in v) + "".join(f"f {a + 1}/1 {b + 1} {c + 1}\n" for a, b, c in f)
+    vrml = "#VRML V2.0\nShape { geometry IndexedFaceSet { coord Coordinate { point [ " + \
+        ", ".join(f"{x} {y} {z}" for x, y, z in v) + " ] } coordIndex [ " + \
+        " ".join(f"{a}, {b}, {c}, -1," for a, b, c in f) + " ] } }"
+    for text, reader in ((plate, read_plate), (vertfacet, read_vertfacet), (obj, read_obj), (vrml, read_vrml)):
+        vv, ff = clean(*reader(text))
+        assert abs(signed_volume(vv, ff) - 1.0 / 6.0) < 1e-12, reader.__name__
+
+
+def test_grid_shape_is_a_closed_body_with_the_right_volume():
+    from sc_pipeline.enrich.solar_shapes import ShapeSource, clean, read_shape, shape_stats
+
+    # A 2-deg grid of a sphere of radius 5 km (lon lat r, with both 0 and 360 written, as Stooke's).
+    rows = [f"{lon} {lat} 5.0" for lat in range(-90, 91, 2) for lon in range(0, 361, 2)]
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "grid.tab"
+        p.write_text("\n".join(rows))
+        v, f = clean(*read_shape(p, ShapeSource("", "grid_lonlat", "", west=True)))
+    st = shape_stats(v, f)
+    assert abs(st["radius_km"] - 5.0) < 0.01 and abs(st["shape_c_km"] - 5.0) < 1e-9
+    # Closed: every edge is shared by exactly two triangles, in opposite directions.
+    edges = {(int(a), int(b)) for t in f for a, b in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0]))}
+    assert all((b, a) in edges for a, b in edges) and len(edges) == 3 * len(f)
+
+
+def test_grid_longitude_direction():
+    """A bump at 90 deg west lies on -y (east-positive body frame); at 90 deg east, on +y."""
+    from sc_pipeline.enrich.solar_shapes import read_grid
+
+    def bump_y(west):
+        text = "\n".join(f"{lat} {lon} {7.0 if (lat, lon) == (0, 90) else 5.0}"
+                         for lat in range(-90, 91, 10) for lon in range(0, 360, 10))
+        v, _ = read_grid(text, lon_first=False, west=west)
+        return v[np.argmax(np.linalg.norm(v, axis=1))][1]
+
+    assert bump_y(west=True) < -6.9 and bump_y(west=False) > 6.9
+
+
+# ---- exoplanet classes --------------------------------------------------------------------
+
+def test_planet_classes():
+    from sc_pipeline.enrich.planet_classes import classify, planet_class, radius_from_mass
+
+    assert abs(radius_from_mass(1.0) - 1.008) < 1e-3
+    assert abs(radius_from_mass(2.04 - 1e-9) - radius_from_mass(2.04)) < 1e-6  # continuous at the joins
+    assert 12.0 < radius_from_mass(317.8) < 15.0
+    df = pd.DataFrame({
+        "planet": ["rocky hot", "55 Cnc e", "K2-18 b", "eps Eri b", "msini only", "temperate Earth", "brown"],
+        "kind": ["planet"] * 6 + ["brown dwarf"],
+        "radius_earth": [1.1, 1.875, 2.37, np.nan, np.nan, 1.0, np.nan],
+        "mass_earth": [1.2, 7.99, 8.9, 2.0 * 317.83, 5.0, np.nan, 9000.0],
+        "mass_kind": ["mass", "mass", "mass", "mass", "msini", None, "mass"],
+        "density_gcc": [5.0, 6.66, 3.6, np.nan, np.nan, np.nan, np.nan],
+        "eq_temp_k": [1500.0, 1958.0, 284.0, 112.0, np.nan, np.nan, np.nan],
+        "insol_earth": [np.nan] * 4 + [100.0, 1.0, np.nan],
+    })
+    out = classify(df).set_index("planet")
+    assert out.loc["rocky hot", "planet_class"] == "lava world"
+    assert out.loc["55 Cnc e", "size_class"] == "super-Earth"  # dense: rocky, though above the valley
+    assert out.loc["K2-18 b", "planet_class"] == "temperate mini-Neptune"
+    assert out.loc["eps Eri b", "planet_class"] == "cold super-Jupiter"
+    assert out.loc["msini only", "size_class"] == "mini-Neptune" and out.loc["msini only", "radius_est_earth"] > 1.75
+    assert abs(out.loc["msini only", "eq_temp_est_k"] - 278.6 * 100 ** 0.25) < 1e-9
+    assert out.loc["temperate Earth", "planet_class"] == "temperate Earth-size world"
+    assert out.loc["brown", "planet_class"] == ""
+    assert planet_class("Neptune-size", "cold") == "ice giant"
+    assert planet_class("Jupiter-size", "ultra-hot") == "ultra-hot Jupiter"
+
+
+def test_exoplanet_styles_cover_every_class():
+    from sc_pipeline.enrich import exo_maps
+    from sc_pipeline.enrich.planet_classes import SIZE_EDGES, TEMP_EDGES, planet_class
+
+    sizes = [s for _, s in SIZE_EDGES] + ["super-Jupiter"]
+    temps = [""] + [t for _, t in TEMP_EDGES]
+    classes = {planet_class(s, t) for s in sizes for t in temps}
+    table = exo_maps.style_table(classes)
+    assert set(table["planet_class"]) == classes
+    styles = dict(zip(table["planet_class"], table["style"]))
+    assert styles["lava world"] == "lava"
+    assert styles["temperate Earth-size world"] == "rock_hazy"
+    assert styles["cold super-Earth"] == "ice"
+    assert styles["ice giant"] == "ice_giant"
+    assert styles["hot Jupiter"] == "giant_hot"
+    assert styles["ultra-hot Saturn"] == "giant_ultrahot"
+    assert styles["warm super-Jupiter"] == "giant_warm"
+    assert styles["cold Saturn"] == "saturnian"
+    assert styles["hot mini-Neptune"] == "neptune_hot"
+    assert set(table["style"]) <= set(exo_maps.STYLES)
+
+
+def test_stirred_bands_keep_mean_and_are_deterministic():
+    import numpy as np
+    from sc_pipeline.enrich import exo_maps
+
+    lum = 1.0 + 0.3 * np.sin(np.linspace(0, 12, 64))[:, None] * np.ones((64, 128))
+    a = exo_maps.stirred_bands("x", lum, 0.5, w=128)
+    b = exo_maps.stirred_bands("x", lum, 0.5, w=128)
+    area = np.cos(np.radians(90 - (np.arange(64) + 0.5) * 180 / 64))[:, None]
+    assert np.allclose(a, b)
+    assert abs(float((a * area).sum() / (area.sum() * 128)) - 1.0) < 1e-6

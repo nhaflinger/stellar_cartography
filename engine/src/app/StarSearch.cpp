@@ -56,6 +56,7 @@ StarSearch::StarSearch(const data::StarCatalog& catalog, const std::vector<data:
             e.tier.push_back(tier);
         };
         add(lower(s.name), 0);
+        add(lower(s.alias), 0);
         if (!s.designation.empty()) {
             add(lower(s.designation), 1);
             // "α¹ Cen" also as "alpha1 cen" and "alpha cen" (component digit dropped).

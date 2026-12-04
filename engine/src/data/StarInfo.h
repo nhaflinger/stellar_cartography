@@ -17,6 +17,7 @@ struct StarInfo {
     std::string constellation;     // IAU 3-letter abbreviation
     std::string spectralType;      // as catalogued, e.g. "A0m...", "M2Iab:"
     float appMag = NAN;            // as seen from Earth (V for Hipparcos)
+    std::string alias;             // engine only: another name to search by (an exoplanet: "Ran b")
     double raDeg = NAN, decDeg = NAN;
 };
 

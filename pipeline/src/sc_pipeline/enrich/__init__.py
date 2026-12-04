@@ -4,10 +4,12 @@
 
 Writes, next to stars.scst (row keys are record indices in stars.scst; spec in docs/data-format.md):
   stars.simbad.tsv   SIMBAD name, object type, spectral type, RV, Teff/logg/[Fe/H], identifiers
-  planets.tsv        known exoplanets and candidates (NASA Exoplanet Archive, TESS, exoplanet.eu)
+  planets.tsv        known exoplanets and candidates (NASA Exoplanet Archive, TESS, exoplanet.eu);
+                     exoplanet_styles.tsv and textures/exo_*.jpg, the illustrative look of each kind
   doubles.tsv        WDS pairs of each star's system, with ORB6 orbits where published
-  solar_system.tsv   the Sun's planets, dwarf planets, large minor bodies and major moons:
-                     orbital elements, physical data, orientation; image maps in textures/
+  solar_system.tsv   the Sun's planets, dwarf planets, notable small bodies and moons: orbital
+                     elements, physical data, orientation; image maps in textures/, shape
+                     models in shapes/
 and records what was done under "enrichment" in manifest.json.
 
 SIMBAD runs first: the other stages match through its cross-identifiers (Gaia DR3, TIC, WDS).
@@ -21,7 +23,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from . import doubles, planets, simbad, solar
+from . import doubles, exo_maps, net, planets, simbad, solar
 from .net import ServiceError
 from .records import load_records
 
@@ -70,6 +72,7 @@ def run(build_dir: Path, *, refetch: bool = False, only: list[str] | None = None
         print("Exoplanets")
         pl, stats = planets.build(records, sim, refetch, include_eu)
         write_tsv(pl, build_dir / "planets.tsv")
+        stats["styles"] = exo_maps.build(build_dir, net.raw_dir("solar"), pl["planet_class"], refetch)
         report["planets"] = stats
 
     if "doubles" in stages:

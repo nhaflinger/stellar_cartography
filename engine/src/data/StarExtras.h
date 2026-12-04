@@ -39,7 +39,10 @@ struct Planet {
     double periodD = NAN, aAu = NAN, ecc = NAN, inclDeg = NAN;
     double radiusEarth = NAN, massEarth = NAN;
     std::string massKind;     // mass | msini | estimated
-    double eqTempK = NAN, insolEarth = NAN;
+    double eqTempK = NAN, insolEarth = NAN, densityGcc = NAN;
+    double radiusEstEarth = NAN, eqTempEstK = NAN;  // estimates where not measured (planet_classes.py)
+    std::string sizeClass, tempClass, planetClass;  // "super-Earth", "warm", "warm super-Earth"
+    std::string hostSpType;
     double hostTeffK = NAN, hostMassMsun = NAN, hostRadiusRsun = NAN;
     double hostX = NAN, hostY = NAN, hostZ = NAN, hostDistPc = NAN;  // Galactic, pc
 };

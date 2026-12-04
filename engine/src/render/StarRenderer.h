@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <memory>
 
 #include "data/StarCatalog.h"
@@ -33,10 +34,13 @@ class StarRenderer {
 public:
     StarRenderer(rhi::Device& device, rhi::PixelFormat outputFormat);
 
-    // Records from movingFirst on (Solar System bodies) move: updateMoving() uploads them each
-    // frame. The rest are uploaded once.
+    // Records from movingFirst on (Solar System bodies, exoplanets) move: updateMoving() uploads
+    // them each frame. The rest are uploaded once.
     void setCatalog(const data::StarCatalog& catalog, uint32_t movingFirst = UINT32_MAX);
-    void updateMoving(const data::StarCatalog& catalog);
+    // Uploads the moving records relative to the eye, at full-precision positions (record index ->
+    // parsecs): a float record is far too coarse for a planet beside a star tens of parsecs away.
+    // render() must then be given a view from the same eye.
+    void updateMoving(const data::StarCatalog& catalog, const DVec3& eye, const std::function<DVec3(uint32_t)>& position);
     uint32_t starCount() const { return fixedCount_; }
 
     // magReferenceOffset is added to settings.magReference (used for zoom-dependent auto gain).
@@ -65,6 +69,7 @@ private:
     rhi::Buffer* moving_ = nullptr;  // this frame's
     uint32_t fixedCount_ = 0, movingCount_ = 0;
     std::unique_ptr<rhi::Texture> hdr_;
+    std::unique_ptr<rhi::Texture> depth_;  // for body meshes; made when first needed
 };
 
 }  // namespace sc

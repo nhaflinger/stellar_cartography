@@ -4,6 +4,7 @@
 #include <cmath>
 #include <set>
 
+#include "app/SolarBodies.h"
 #include "render/Photometry.h"
 #include "render/PlanetRenderer.h"
 #include "render/ResolvedStars.h"
@@ -49,7 +50,9 @@ void LabelLayer::layout(const View& view, const StarRenderSettings& stars, float
         if (!str) continue;
 
         const auto& s = catalog_.stars[l.index];
-        DVec3 rel = DVec3(double(s.x), double(s.y), double(s.z)) - view.eye;
+        const DVec3 pos = bodies && bodies->isBody(l.index) ? bodies->positionPc(l.index)
+                                                             : DVec3(double(s.x), double(s.y), double(s.z));
+        DVec3 rel = pos - view.eye;
         float dist = float(length(rel));
         float flux = starFlux(s.absMag, dist, magRef, stars.exposure);
         // A body drawn as a disk has handed its point's light over to the disk: label it as bright.

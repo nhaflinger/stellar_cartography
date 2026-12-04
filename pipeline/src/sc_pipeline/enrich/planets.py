@@ -16,6 +16,9 @@ Host matching, first that succeeds: Gaia DR3 id, TIC id (both via SIMBAD's ident
 record), HIP number, HD number, then position (allowing for proper motion between catalogue
 epochs) with a distance check. Hosts with no record (common: TESS's faint M dwarfs are below
 HYG's limit) are kept, with their own position, so the engine can still place the system.
+
+Each planet is classed by size and temperature (super-Earth, mini-Neptune, hot Jupiter, lava
+world, ...): see planet_classes.py.
 """
 
 import io
@@ -26,6 +29,7 @@ import pandas as pd
 
 from ..coords import icrs_to_galactic_xyz
 from . import net
+from .planet_classes import classify
 from .records import match_positions
 
 NAME = "planets"
@@ -47,7 +51,8 @@ TOI_COLUMNS = ("toi,tid,tfopwg_disp,ra,dec,st_dist,st_pmra,st_pmdec,pl_orbper,pl
 
 OUT_COLUMNS = ["index", "planet", "host", "kind", "status", "catalog", "discovery_method", "disc_year", "disc_facility",
                "period_d", "a_au", "ecc", "incl_deg", "radius_earth", "mass_earth", "mass_kind", "eq_temp_k",
-               "insol_earth", "density_gcc", "host_sp_type", "host_teff_k", "host_radius_rsun", "host_mass_msun",
+               "insol_earth", "density_gcc", "radius_est_earth", "eq_temp_est_k", "size_class", "temp_class",
+               "planet_class", "host_sp_type", "host_teff_k", "host_radius_rsun", "host_mass_msun",
                "host_age_gyr", "host_fe_h", "sys_stars", "sys_planets", "circumbinary", "host_ra_deg",
                "host_dec_deg", "host_dist_pc", "host_x_pc", "host_y_pc", "host_z_pc", "match"]
 
@@ -335,6 +340,7 @@ def build(records: pd.DataFrame, simbad: pd.DataFrame, refetch: bool = False,
     out.loc[no_host, "kind"] = "free-floating " + out.loc[no_host, "kind"]
     out.loc[no_host, "host"] = pd.NA
     out.loc[out["planet"].astype(str).str.lower().str.startswith("exocomet"), "kind"] = "exocomet"
+    out = classify(out)  # size, temperature and kind of world (planet_classes.py)
     out = _host_xyz(out)
     out["index"] = out["index"].astype("Int64").where(out["index"] >= 0)
     out = out.sort_values(["index", "host", "period_d"], na_position="last", kind="stable").reset_index(drop=True)
@@ -343,6 +349,8 @@ def build(records: pd.DataFrame, simbad: pd.DataFrame, refetch: bool = False,
         "by_catalog": {k: int(v) for k, v in out["catalog"].value_counts().items()},
         "by_status": {k: int(v) for k, v in out["status"].value_counts().items()},
         "by_kind": {k: int(v) for k, v in out["kind"].value_counts().items()},
+        "by_size_class": {k: int(v) for k, v in out["size_class"].value_counts().items() if k},
+        "by_planet_class": {k: int(v) for k, v in out["planet_class"].value_counts().items() if k},
         "matched_to_records": int(out["index"].notna().sum()),
         "host_records": int(out["index"].nunique()),
         "match_methods": {k: int(v) for k, v in out["match"].value_counts().items()},

@@ -2,7 +2,9 @@
 
 // Draws Solar System bodies as lit spheres once they are more than a pixel or two across
 // (shaders/Planet.metal), cross-fading from their catalogue points. Image maps load in the
-// background the first time a body is close enough to show one.
+// background the first time a body is close enough to show one, and so do shape models: a body
+// with one is drawn as its mesh once loaded (its ellipsoid of half-extents until then). Meshes
+// need a depth target: see needsDepth().
 
 #include <future>
 #include <memory>
@@ -34,8 +36,10 @@ public:
     // catalogue point as its disk comes in, and hides points behind a drawn disk (edits the
     // records' absMag: call after SolarBodies::update and before uploading the records).
     void prepare(const View& view, const SolarBodies& bodies, data::StarCatalog& catalog);
-    // Draws into the current render pass (the HDR target), over the stars.
+    // Draws into the current render pass (the HDR target), over the stars. If needsDepth(), the
+    // pass must have a Depth32Float target (cleared to 1).
     void draw(rhi::CommandList& cmd, const View& view) const;
+    bool needsDepth() const { return meshDraws_ > 0; }
 
     const std::vector<Entry>& entries() const { return entries_; }  // near to far
     float diskPixels(uint32_t record) const;
@@ -61,16 +65,35 @@ private:
     };
     rhi::Texture* texture(const std::string& file);  // null until loaded; starts the load
 
+    struct MeshData {
+        std::vector<BodyMeshVertex> vertices;  // in mean radii
+        std::vector<uint32_t> indices;
+        float reach = 0;                        // farthest vertex from the centre (radii)
+    };
+    struct Mesh {
+        std::future<MeshData> pending;
+        std::unique_ptr<rhi::Buffer> vertices, indices;
+        uint32_t indexCount = 0;
+        float reach = 0;
+        bool failed = false;
+    };
+    const Mesh* mesh(const std::string& file, double radiusKm);  // null until loaded; starts the load
+
     rhi::Device& device_;
-    std::unique_ptr<rhi::RenderPipeline> pipeline_;
+    std::unique_ptr<rhi::RenderPipeline> pipeline_;       // no depth target
+    std::unique_ptr<rhi::RenderPipeline> pipelineDepth_;  // the same, in a pass with a depth target
+    std::unique_ptr<rhi::RenderPipeline> meshPipeline_;
     std::unique_ptr<rhi::Texture> white_;
     std::unordered_map<std::string, Tex> textures_;
+    std::unordered_map<std::string, Mesh> meshes_;
     const SolarBodies* bodies_ = nullptr;
 
     struct Draw {
         PlanetInstance inst;
         rhi::Texture* tex[4];
+        const Mesh* mesh;  // drawn as this mesh, or null
     };
+    int meshDraws_ = 0;
     std::vector<Entry> entries_;
     std::vector<Draw> draws_;  // far to near
 };

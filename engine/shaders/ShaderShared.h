@@ -132,10 +132,15 @@ struct SurfaceUniforms {
 
 // ---- Solar System bodies (Planet.metal, render/PlanetRenderer) --------------------------------
 // One draw per body, far to near, premultiplied-alpha over the stars. Lengths are in the body's
-// radii, relative to the eye: full precision whatever the body's size or distance.
+// radii, relative to the eye: full precision whatever the body's size or distance. A body with a
+// shape model is drawn as its mesh (bodyMeshVertex / bodyMeshFragment) once it has loaded; the
+// meshes are depth-tested, each in its own slice of the depth range (nearer bodies nearer slices),
+// so they hide their own far side while the far-to-near order still decides between bodies.
 #define SC_MAX_PLANETS 24
-enum PlanetFlags { kPlanetTexture = 1, kPlanetNight = 2, kPlanetClouds = 4, kPlanetRings = 8, kPlanetFullscreen = 16, kPlanetEllipsoid = 32 };
-enum PlanetBufferIndex { kPlanetBufInstance = 0, kPlanetBufUniforms = 1 };
+enum PlanetFlags { kPlanetTexture = 1, kPlanetNight = 2, kPlanetClouds = 4, kPlanetRings = 8, kPlanetFullscreen = 16, kPlanetEllipsoid = 32,
+                   kPlanetTint = 64,   // the day map times color.rgb (an exoplanet's style map, shaded)
+                   kPlanetGlow = 128 }; // the night texture glows everywhere, times ring.w (lava, hot giants)
+enum PlanetBufferIndex { kPlanetBufInstance = 0, kPlanetBufUniforms = 1, kPlanetBufMesh = 2 };
 enum PlanetTextureIndex { kPlanetTexDay = 0, kPlanetTexNight = 1, kPlanetTexClouds = 2, kPlanetTexRing = 3 };
 
 struct PlanetInstance {
@@ -149,6 +154,13 @@ struct PlanetInstance {
     sc_float4 ring;     // x, y: ring inner and outer radius (radii); z: night-lights strength
     sc_float4 occluder; // xyz: the Sun's centre (radii, eye-relative); w: its radius (radii), 0 = none
     sc_float4 shape;    // xyz: semi-axes along axisX, axisY, axisZ (radii) when kPlanetEllipsoid
+    sc_float4 depth;    // meshes: x: the slice's near depth, y: its size, z: nearest distance (radii), w: 1 / depth span
+};
+
+// A shape-model vertex: position and normal in body-fixed axes, position in the body's radii.
+struct BodyMeshVertex {
+    float px, py, pz;
+    float nx, ny, nz;
 };
 
 struct PlanetUniforms {

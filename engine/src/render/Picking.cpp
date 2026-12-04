@@ -7,7 +7,7 @@
 namespace sc {
 
 uint32_t pickStar(const View& view, const data::StarCatalog& cat, const StarRenderSettings& st, float magOffset,
-                  const ResolvedStars& resolved, float px, float py) {
+                  const ResolvedStars& resolved, float px, float py, const std::function<DVec3(uint32_t)>& position) {
     // 1. Resolved disks: the nearest one whose disk contains the cursor.
     uint32_t best = kNoStar;
     double bestDist = INFINITY;
@@ -31,7 +31,8 @@ uint32_t pickStar(const View& view, const data::StarCatalog& cat, const StarRend
     double bestScore = 0;
     for (uint32_t i = 0; i < cat.stars.size(); ++i) {
         const auto& s = cat.stars[i];
-        DVec3 rel = DVec3(double(s.x), double(s.y), double(s.z)) - view.eye;
+        if (s.absMag > 90.0f) continue;  // hidden
+        DVec3 rel = position(i) - view.eye;
         Vec4 c = view.viewProj * Vec4{float(rel.x), float(rel.y), float(rel.z), 1.0f};
         if (c.w <= 0) continue;
         float sx = (c.x / c.w * 0.5f + 0.5f) * W, sy = (0.5f - c.y / c.w * 0.5f) * H;

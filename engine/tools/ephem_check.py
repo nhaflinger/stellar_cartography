@@ -41,11 +41,41 @@ HORIZONS = {
     "titan": "606", "iapetus": "608", "miranda": "705", "ariel": "701", "umbriel": "702", "titania": "703",
     "oberon": "704", "triton": "801", "proteus": "808", "charon": "901",
 }
+# Moons added later: their NAIF codes (the satellite tables' codes). Small bodies orbiting the Sun
+# and moons of small bodies are found from their rows' sources (SBDB designation, Horizons id).
+HORIZONS.update({
+    "amalthea": "505", "thebe": "514", "pan": "618", "daphnis": "635", "atlas": "615", "prometheus": "616",
+    "pandora": "617", "janus": "610", "epimetheus": "611", "aegaeon": "653", "methone": "632", "anthe": "649",
+    "pallene": "633", "telesto": "613", "calypso": "614", "helene": "612", "polydeuces": "634",
+    "hyperion": "607", "phoebe": "609", "larissa": "807", "nereid": "802", "nix": "902", "hydra": "903",
+    "kerberos": "904", "styx": "905",
+})
 PARENT = {"moon": "earth", "phobos": "mars", "deimos": "mars", "io": "jupiter", "europa": "jupiter",
           "ganymede": "jupiter", "callisto": "jupiter", "mimas": "saturn", "enceladus": "saturn",
           "tethys": "saturn", "dione": "saturn", "rhea": "saturn", "titan": "saturn", "iapetus": "saturn",
           "miranda": "uranus", "ariel": "uranus", "umbriel": "uranus", "titania": "uranus", "oberon": "uranus",
           "triton": "neptune", "proteus": "neptune", "charon": "pluto"}
+
+
+def from_table(build):
+    """Horizons commands and parents of the rows the tables above do not name."""
+    import csv
+    import re
+
+    with open(os.path.join(build, "solar_system.tsv"), newline="") as f:
+        for row in csv.DictReader(f, delimiter="\t"):
+            bid, src = row["id"], row["source"]
+            if row["parent"] != "sun":
+                PARENT.setdefault(bid, row["parent"])
+            if bid in HORIZONS:
+                continue
+            m = re.search(r"Small-Body Database \(([^)]+)\)", src)
+            if m:  # numbered asteroids by number; comets and interstellar objects by designation
+                des = m.group(1)
+                HORIZONS[bid] = f"{des};" if des.isdigit() else f"DES={des}; CAP;"
+            m = re.search(r"satellite solution \((\d+)\)", src)
+            if m:
+                HORIZONS[bid] = m.group(1)
 
 
 def ssl_context():
@@ -56,8 +86,8 @@ def ssl_context():
         return ssl.create_default_context()
 
 
-def horizons(command, jd, ctx):
-    q = {"format": "json", "COMMAND": f"'{command}'", "EPHEM_TYPE": "VECTORS", "CENTER": "'500@10'",
+def horizons(command, jd, ctx, center="500@10"):
+    q = {"format": "json", "COMMAND": f"'{command}'", "EPHEM_TYPE": "VECTORS", "CENTER": f"'{center}'",
          "REF_PLANE": "FRAME", "REF_SYSTEM": "ICRF", "OUT_UNITS": "AU-D", "VEC_TABLE": "1", "CSV_FORMAT": "YES",
          "TLIST": f"'{jd}'", "TLIST_TYPE": "JD", "TIME_TYPE": "TDB"}
     url = API + "?" + urllib.parse.urlencode(q)
@@ -92,6 +122,7 @@ def main():
     ap.add_argument("--jd", type=float, default=2440587.5 + time.time() / 86400.0)
     ap.add_argument("--build", default=BUILD)
     a = ap.parse_args()
+    from_table(a.build)
 
     out = subprocess.run([DUMP, a.build, f"{a.jd:.6f}"], check=True, capture_output=True, text=True).stdout
     eng = {ln.split("\t")[0]: [float(v) for v in ln.split("\t")[1:4]] for ln in out.strip().splitlines()}
@@ -99,24 +130,33 @@ def main():
     ref = {}
     for bid in eng:
         if bid in HORIZONS:
-            ref[bid] = horizons(HORIZONS[bid], a.jd, ctx)
+            try:
+                ref[bid] = horizons(HORIZONS[bid], a.jd, ctx)
+            except (IndexError, ValueError):  # no ephemeris on this date (Daphnis after Cassini)
+                print(f"{bid}: Horizons has no position", file=sys.stderr)
 
     earth_e, earth_h = eng["earth"], ref["earth"]
     print(f"JD {a.jd:.4f}")
-    print(f"{'body':<10} {'error km':>12}  on screen")
+    print(f"{'body':<26} {'error km':>12}  on screen")
     for bid, e in eng.items():
         if bid not in ref:
             continue
         h = ref[bid]
         err_km = norm(sub(e, h)) * 149597870.7
-        if bid in PARENT:
+        cmd = HORIZONS[bid]
+        if len(cmd) == 9 and cmd.startswith("120"):
+            # A moon of a small body: Horizons' primary and satellite solutions differ, so
+            # compare with its position about the primary body itself (id 9 + the moon's after 1).
+            rel = horizons(cmd, a.jd, ctx, "500@9" + cmd[1:])
+            note = f"{angle_deg(sub(e, eng[PARENT[bid]]), rel):8.3f} deg along the orbit (about the primary)"
+        elif bid in PARENT and PARENT[bid] in ref:
             p = PARENT[bid]
             note = f"{angle_deg(sub(e, eng[p]), sub(h, ref[p])):8.3f} deg along the orbit"
         elif bid == "earth":
             note = ""
         else:
             note = f"{angle_deg(sub(e, earth_e), sub(h, earth_h)) * 60:8.2f} arcmin from Earth"
-        print(f"{bid:<10} {err_km:>12.0f}  {note}")
+        print(f"{bid:<26} {err_km:>12.0f}  {note}")
 
 
 if __name__ == "__main__":

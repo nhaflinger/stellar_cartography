@@ -1,8 +1,15 @@
-"""The Solar System: planets, dwarf planets and other large minor bodies, and the major moons.
+"""The Solar System: planets, dwarf planets, notable small bodies, and moons.
 
 Writes solar_system.tsv (one row per body: orbital elements to place it on any date, physical
-parameters, orientation and appearance) and textures/ (global image maps) into the build. The
-engine propagates the elements to the viewing date.
+parameters, orientation and appearance), textures/ (global image maps) and shapes/ (meshes of
+irregular bodies, solar_shapes.py) into the build. The engine propagates the elements to the
+viewing date.
+
+Bodies: the planets; the dwarf planets and other large minor bodies; small bodies visited by
+spacecraft, imaged by radar, or otherwise notable (near-Earth and main-belt asteroids, Jupiter
+trojans, centaurs, comets, a Kuiper-belt object, the interstellar objects), each with its
+dynamical category; the major moons and the notable small ones (Saturn's ring moons, co-orbitals
+and trojans, Pluto's small moons, inner moons of Jupiter and Neptune); and moons of small bodies.
 
 Sources (cached in data/raw/solar/):
   JPL "Approximate Positions of the Planets", Table 1 (Standish): Keplerian elements and rates,
@@ -18,7 +25,13 @@ Sources (cached in data/raw/solar/):
   JPL "Planetary Physical Parameters" and "Planetary Satellite Physical Parameters": radii,
       masses, rotation periods, V(1,0) and albedos.
   IAU WGCCRE (Archinal et al. 2018, Celest. Mech. Dyn. Astr. 130:22): rotation poles and prime
-      meridians, so the image maps face the right way (constant terms only).
+      meridians, so the image maps face the right way (constant terms only); for the small
+      moons and visited small bodies, from NAIF's PCK (pck00011.tpc), which carries the IAU
+      models with their radii.
+  Moons of small bodies (Dimorphos, Menoetius, Dysnomia, Weywot, Vanth): JPL Horizons
+      satellite solutions, relative to their primary; the orbit is fitted to Horizons from a
+      published period (see small_body_moons).
+  Shape models: PDS Small Bodies Node, JAXA (see solar_shapes.py).
   Image maps: the planets and the Moon from Solar System Scope (CC BY 4.0), based on NASA
       mission data; moons, dwarf planets and asteroids from the USGS and NASA/JPL mission mosaics
       (public domain; see solar_maps.py). Bodies with no real global map are given none (the
@@ -37,6 +50,7 @@ import pandas as pd
 
 from .net import cached, get, raw_dir
 from .solar_maps import MOON_MAPS, build_map
+from .solar_shapes import SHAPES, build_shape, slug
 from .solar_synth import CREDIT as SYNTH_CREDIT
 from .solar_synth import build_synthetic_maps
 
@@ -46,6 +60,9 @@ ATTRIBUTION = [
     "Planet image maps: Solar System Scope (www.solarsystemscope.com), CC BY 4.0, based on NASA data",
     "Moon, dwarf planet and asteroid image maps: USGS Astrogeology Science Center and NASA/JPL mission mosaics "
     "(Voyager, Galileo, Cassini, New Horizons, Dawn, Viking), public domain",
+    "Small-body shape models: PDS Small Bodies Node (Thomas, Gaskell, Stooke, Hudson & Ostro, Nolan, Brozovic, "
+    "Rosetta OSIRIS, Deep Impact, Stardust, DART, New Horizons teams) and JAXA DARTS (Hayabusa2); rotation "
+    "models of small bodies: NAIF PCK (pck00011)",
 ]
 
 PLANET_ELEMENTS_URL = "https://ssd.jpl.nasa.gov/planets/approx_pos.html"
@@ -63,37 +80,62 @@ REFIT_EPOCH_JD = 2461041.5  # 2026-01-01 TDB: moons' elements are re-anchored he
 # short enough that the previous step's rate error cannot wrap the phase by half a turn.
 REFIT_SPANS_D = (3.0, 30.0, 365.25, 3652.5)
 ECC_FIT_SAMPLES = 16
-# Horizons ids of the planets (their body centres) and moons.
+SMALL_BODY_MOON_SPANS_D = (3.0, 30.0, 365.25)
+STALE_EPOCH_D = 730.0  # older SBDB elements are replaced by Horizons' (see minor_bodies)
+# Moons whose longitude librates in a resonance (co-orbitals swapping orbits, trojans of Tethys and
+# Dione, moons in resonance with Mimas or Titan): a periodic term is fitted to their phase over
+# LIBRATION_SPAN_D (see fit_libration).
+LIBRATING = {"Janus", "Epimetheus", "Telesto", "Calypso", "Helene", "Polydeuces", "Methone", "Anthe", "Hyperion"}
+LIBRATION_SPAN_D = 6000.0
+LIBRATION_STEP_D = 20.0
+LIBRATION_PERIODS_D = (150.0, 4000.0)  # the range searched
+LIBRATION_HARMONICS = 3
+# Moons given Horizons' osculating elements instead of a refit of the mean elements: Nereid's
+# orbit is too eccentric for the refit's phase steps.
+OSCULATING = {"Nereid"}
+# Horizons ids of the planets (their body centres); a moon's is its code in the satellite tables.
 HORIZONS_ID = {"Earth": "399", "Mars": "499", "Jupiter": "599", "Saturn": "699", "Uranus": "799",
-               "Neptune": "899", "Pluto": "999",
-               "Moon": "301", "Phobos": "401", "Deimos": "402", "Io": "501", "Europa": "502",
-               "Ganymede": "503", "Callisto": "504", "Mimas": "601", "Enceladus": "602", "Tethys": "603",
-               "Dione": "604", "Rhea": "605", "Titan": "606", "Iapetus": "608", "Miranda": "705",
-               "Ariel": "701", "Umbriel": "702", "Titania": "703", "Oberon": "704", "Triton": "801",
-               "Proteus": "808", "Charon": "901"}
+               "Neptune": "899", "Pluto": "999"}
 J2000_JD = 2451545.0
 DAYS_PER_CENTURY = 36525.0
 
 PLANETS = ["Mercury", "Venus", "Earth", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune"]
 
-# Dwarf planets (IAU: the first five) and other large minor bodies: SBDB designation.
-MINOR_BODIES = {
-    "Pluto": ("134340", "dwarf planet"),
-    "Ceres": ("1", "dwarf planet"),
-    "Eris": ("136199", "dwarf planet"),
-    "Haumea": ("136108", "dwarf planet"),
-    "Makemake": ("136472", "dwarf planet"),
-    "Vesta": ("4", "asteroid"),
-    "Pallas": ("2", "asteroid"),
-    "Hygiea": ("10", "asteroid"),
-    "Gonggong": ("225088", "trans-Neptunian object"),
-    "Quaoar": ("50000", "trans-Neptunian object"),
-    "Sedna": ("90377", "trans-Neptunian object"),
-    "Orcus": ("90482", "trans-Neptunian object"),
-}
+PCK_URL = "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/pck/pck00011.tpc"
 
-# Major moons: every moon at least ~200 km in radius, plus Mars' two. Geometric albedos
-# (the satellite tables do not list them): JPL / NASA fact sheets.
+# Minor bodies orbiting the Sun: SBDB designation. Their kind and dynamical category come from
+# the SBDB orbit class and elements (classify), except the IAU's five dwarf planets.
+MINOR_BODIES = {
+    # Dwarf planets and other large bodies.
+    "Pluto": "134340", "Ceres": "1", "Eris": "136199", "Haumea": "136108", "Makemake": "136472",
+    "Vesta": "4", "Pallas": "2", "Hygiea": "10",
+    "Gonggong": "225088", "Quaoar": "50000", "Sedna": "90377", "Orcus": "90482",
+    # Near-Earth asteroids: visited (Eros, Itokawa, Ryugu, Bennu, Didymos) or imaged by radar.
+    "Eros": "433", "Itokawa": "25143", "Ryugu": "162173", "Bennu": "101955", "Didymos": "65803",
+    "Apophis": "99942", "Toutatis": "4179", "Geographos": "1620", "Castalia": "4769", "Golevka": "6489",
+    # Main belt: visited (Gaspra, Ida, Mathilde, Steins, Lutetia, Donaldjohanson), Psyche (the
+    # Psyche mission's target), Kleopatra (radar; the "dog bone").
+    "Gaspra": "951", "Ida": "243", "Mathilde": "253", "Steins": "2867", "Lutetia": "21",
+    "Donaldjohanson": "52246", "Psyche": "16", "Kleopatra": "216",
+    # Jupiter trojans: Lucy's targets.
+    "Eurybates": "3548", "Polymele": "15094", "Leucus": "11351", "Orus": "21900", "Patroclus": "617",
+    # Centaurs.
+    "Chiron": "2060", "Chariklo": "10199",
+    # Comets visited by spacecraft.
+    "1P/Halley": "1P", "9P/Tempel 1": "9P", "81P/Wild 2": "81P", "103P/Hartley 2": "103P",
+    "67P/Churyumov-Gerasimenko": "67P",
+    # The Kuiper belt: New Horizons' second target.
+    "Arrokoth": "486958",
+    # Interstellar objects (hyperbolic orbits).
+    "1I/'Oumuamua": "1I", "2I/Borisov": "2I", "3I/ATLAS": "3I",
+}
+DWARF_PLANETS = {"Pluto", "Ceres", "Eris", "Haumea", "Makemake"}
+
+# Moons, from the JPL satellite tables: the major moons (every moon at least ~200 km in radius,
+# plus Mars' two) and notable small ones. Geometric albedos (the tables do not list them): JPL /
+# NASA fact sheets, Thomas et al. 2013 and Verbiscer et al. 2007 (Saturn's), Weaver et al. 2016
+# (Pluto's); those of Daphnis, Methone, Pallene, Anthe, Aegaeon and Polydeuces are assumed
+# (no measurement), like their icy neighbours'.
 MOONS = {
     "Moon": 0.12, "Phobos": 0.071, "Deimos": 0.068,
     "Io": 0.63, "Europa": 0.67, "Ganymede": 0.43, "Callisto": 0.22,
@@ -102,7 +144,81 @@ MOONS = {
     "Miranda": 0.32, "Ariel": 0.39, "Umbriel": 0.21, "Titania": 0.27, "Oberon": 0.23,
     "Triton": 0.76, "Proteus": 0.096,
     "Charon": 0.38,
+    # Small moons.
+    "Amalthea": 0.09, "Thebe": 0.047,
+    "Pan": 0.5, "Daphnis": 0.5, "Atlas": 0.4, "Prometheus": 0.6, "Pandora": 0.5, "Janus": 0.71,
+    "Epimetheus": 0.73, "Aegaeon": 0.5, "Methone": 0.5, "Anthe": 0.5, "Pallene": 0.5, "Telesto": 1.0,
+    "Calypso": 1.34, "Helene": 1.67, "Polydeuces": 0.5, "Hyperion": 0.3, "Phoebe": 0.081,
+    "Larissa": 0.09, "Nereid": 0.155,
+    "Nix": 0.56, "Hydra": 0.83, "Kerberos": 0.56, "Styx": 0.65,
 }
+
+# What sets the small moons apart (shown with the kind).
+MOON_CATEGORY = {
+    "Amalthea": "inner moon (feeds the gossamer ring)", "Thebe": "inner moon (feeds the gossamer ring)",
+    "Pan": "ring moon (in the Encke Gap)", "Daphnis": "ring moon (in the Keeler Gap)",
+    "Atlas": "ring moon (A ring's outer edge)", "Prometheus": "F-ring shepherd", "Pandora": "F-ring shepherd",
+    "Janus": "co-orbital (swaps orbits with Epimetheus)", "Epimetheus": "co-orbital (swaps orbits with Janus)",
+    "Aegaeon": "ring moon (in the G ring arc)", "Methone": "Alkyonide (between Mimas and Enceladus)",
+    "Anthe": "Alkyonide (between Mimas and Enceladus)", "Pallene": "Alkyonide (between Mimas and Enceladus)",
+    "Telesto": "trojan of Tethys (leading, L4)", "Calypso": "trojan of Tethys (trailing, L5)",
+    "Helene": "trojan of Dione (leading, L4)", "Polydeuces": "trojan of Dione (trailing, L5)",
+    "Hyperion": "in 4:3 resonance with Titan; chaotic rotation",
+    "Phoebe": "irregular (retrograde, captured)", "Larissa": "inner moon", "Proteus": "inner moon",
+    "Nereid": "irregular (highly eccentric)",
+    "Nix": "circumbinary (orbits Pluto and Charon)", "Hydra": "circumbinary (orbits Pluto and Charon)",
+    "Kerberos": "circumbinary (orbits Pluto and Charon)", "Styx": "circumbinary (orbits Pluto and Charon)",
+}
+
+# Moons placed relative to the barycentre of their planet and its large moon, not the planet.
+ORBIT_BARYCENTRE = {"Nix", "Hydra", "Kerberos", "Styx"}
+# Horizons ids of system barycentres.
+HORIZONS_BARYCENTRE = {"Pluto": "9"}
+
+# Moons of small bodies: Horizons satellite id, the primary's SBDB name, a starting sidereal
+# period (days), and radius (km), geometric albedo, mass (kg, NaN if unknown), category.
+# Dimorphos: period after the DART impact (Thomas et al. 2023); Menoetius: Marchis et al. 2006;
+# Dysnomia, Weywot, Vanth: Brown & Butler 2023, Kretlow 2019, Brown et al. 2010; masses where the
+# pair's mass ratio is measured (Orcus-Vanth and Patroclus-Menoetius are near-equal binaries).
+SMALL_BODY_MOONS = {
+    "Dimorphos": ("120065803", "Didymos", 0.473750, 0.0755, 0.15, 4.3e9, "DART impact target (2022)"),
+    "Menoetius": ("120000617", "Patroclus", 4.2829, 52.0, 0.047, 5.9e17, "binary companion"),
+    "Dysnomia": ("120136199", "Eris", 15.786, 350.0, 0.04, math.nan, "moon of a dwarf planet"),
+    "Weywot": ("120050000", "Quaoar", 12.4311, 100.0, 0.04, math.nan, "moon of a trans-Neptunian object"),
+    "Vanth": ("120090482", "Orcus", 9.5393, 221.0, 0.08, 8.7e19, "binary companion"),
+}
+# Primaries whose SBDB elements are of the pair's barycentre, with the primary's own mass.
+BARYCENTRIC_PRIMARY_MASS = {"Orcus": 5.45e20, "Patroclus": 7.6e17}
+
+# Rotation periods (hours) of moons that do not keep one face to their planet: Pluto's small
+# moons (Weaver et al. 2016), Nereid (Grav et al. 2003). Hyperion tumbles chaotically.
+MOON_ROTATION_H = {"Nix": 43.9, "Hydra": 10.3, "Kerberos": 5.31, "Styx": 3.24, "Nereid": 11.52}
+CHAOTIC = {"Hyperion"}
+
+def _ecliptic_pole(lon_deg: float, lat_deg: float) -> tuple[float, float]:
+    """An ecliptic (J2000) direction as ICRF RA, Dec (deg)."""
+    lo, la, eps = math.radians(lon_deg), math.radians(lat_deg), math.radians(23.43928)
+    x, y, z = math.cos(la) * math.cos(lo), math.cos(la) * math.sin(lo), math.sin(la)
+    y, z = y * math.cos(eps) - z * math.sin(eps), y * math.sin(eps) + z * math.cos(eps)
+    return math.degrees(math.atan2(y, x)) % 360.0, math.degrees(math.asin(z))
+
+
+# Published rotation models of small bodies the PCK lacks: pole RA, Dec (ICRF, deg), rate (deg/d).
+# Their prime meridians are the shape models' own (W0 = 0 at J2000 is a placeholder: the rotation
+# phase on a given date is not right). Bennu: Nolan et al. 2013 (the radar model's frame); Ryugu:
+# Watanabe et al. 2019; Didymos: Naidu et al. 2020; Arrokoth: Spencer et al. 2020.
+PUBLISHED_ROTATION = {
+    "Bennu": (*_ecliptic_pole(45.0, -88.0), 360.0 * 24.0 / 4.29746),
+    "Ryugu": (96.4, -66.4, 360.0 * 24.0 / 7.63262),
+    "Didymos": (*_ecliptic_pole(310.0, -84.0), 360.0 * 24.0 / 2.2593),
+    "Arrokoth": (317.5, -24.89, 360.0 * 24.0 / 15.9380),
+}
+# NAIF ids where the PCK uses an older one than the SBDB's.
+NAIF_ALIAS = {"Ida": "2431010", "Gaspra": "9511010"}
+
+# Sizes (semi-axes, km) of small moons with no shape model and no PCK radii: Weaver et al. 2016.
+SMALL_MOON_AXES = {"Nix": (24.9, 16.6, 15.5), "Hydra": (25.5, 18.1, 15.5), "Kerberos": (9.5, 5.0, 4.5),
+                   "Styx": (8.0, 4.5, 4.0)}
 
 # Published sizes where the SBDB has none: radius (km), geometric albedo, mass (kg, NaN if
 # unknown). Gonggong: Kiss et al. 2019; Quaoar: Braga-Ribas et al. 2013; Sedna: Pal et al. 2012;
@@ -112,7 +228,18 @@ EXTRA_PHYS = {
     "Quaoar": (555.0, 0.11, 1.2e21),
     "Sedna": (498.0, 0.32, math.nan),
     "Orcus": (455.0, 0.23, 6.3e20),
+    # Interstellar objects: nucleus sizes are poorly known ('Oumuamua: Jewitt et al. 2017;
+    # Borisov: Jewitt et al. 2020; 3I/ATLAS: Jewitt et al. 2025, an upper limit of 2.8 km).
+    "1I/'Oumuamua": (0.08, 0.1, math.nan),
+    "2I/Borisov": (0.4, 0.04, math.nan),
+    "3I/ATLAS": (1.0, 0.04, math.nan),
 }
+# Radii (km) where the SBDB's is of a pair: Patroclus alone (Lucy, Marchis et al. 2006).
+RADIUS_OVERRIDE = {"Patroclus": 56.5}
+# Geometric albedos the SBDB lacks (a comet nucleus without one: 0.04).
+EXTRA_ALBEDO = {"Didymos": 0.15, "Itokawa": 0.29, "Arrokoth": 0.21, "67P/Churyumov-Gerasimenko": 0.065,
+                "81P/Wild 2": 0.059, "103P/Hartley 2": 0.045}
+COMET_ALBEDO = 0.04
 
 # IAU WGCCRE rotation (constant terms): pole RA, Dec (ICRF, deg); prime meridian W0 (deg) and
 # rate (deg/day), W = W0 + rate * (days since J2000 TDB).
@@ -177,6 +304,8 @@ APPEARANCE = {
 # Triaxial semi-axes (km) of bodies drawn as ellipsoids, along the body-fixed x (prime
 # meridian), y and z (pole) axes: Haumea from the 2017 stellar occultation (Ortiz et al. 2017).
 SHAPE = {"Haumea": (1161.0, 852.0, 513.0)}
+# Bodies without a shape model drawn as the triaxial ellipsoid of their PCK radii.
+PCK_ELLIPSOID = {"Methone", "Pallene", "Anthe", "Aegaeon", "Polydeuces", "Psyche"}
 
 # Mean colours (sRGB) of bodies with no image map: from published colour photometry
 # (Eris and Charon grey, Makemake and Sedna red, Haumea white).
@@ -191,14 +320,39 @@ MEAN_COLOR = {
     "Iapetus": (150, 130, 110), "Miranda": (190, 190, 190), "Ariel": (200, 200, 200),
     "Umbriel": (130, 130, 130), "Titania": (180, 175, 170), "Oberon": (170, 160, 155),
     "Triton": (220, 205, 200), "Proteus": (110, 110, 110),
+    # Small moons: Amalthea is the reddest body known in the inner Solar System; Saturn's small
+    # moons are icy, those in the E ring brightest; Phoebe is dark (C-type).
+    "Amalthea": (160, 85, 60), "Thebe": (125, 100, 85), "Pan": (210, 200, 185), "Daphnis": (210, 205, 195),
+    "Atlas": (210, 200, 185), "Prometheus": (205, 195, 180), "Pandora": (205, 200, 190), "Janus": (205, 200, 190),
+    "Epimetheus": (205, 200, 190), "Aegaeon": (200, 200, 200), "Methone": (225, 225, 225), "Anthe": (225, 225, 225),
+    "Pallene": (225, 225, 225), "Telesto": (235, 235, 235), "Calypso": (240, 240, 240), "Helene": (240, 240, 240),
+    "Polydeuces": (230, 230, 230), "Hyperion": (175, 155, 135), "Phoebe": (75, 72, 70), "Larissa": (100, 100, 100),
+    "Nereid": (150, 150, 150), "Nix": (205, 205, 205), "Hydra": (215, 215, 215), "Kerberos": (190, 190, 190),
+    "Styx": (200, 200, 200),
+    # Asteroids by taxonomic type: S (stony, tan), C and B (carbonaceous, dark), E (bright), M
+    # (metallic grey), D and P (trojans: dark, reddish).
+    "Eros": (175, 155, 130), "Itokawa": (170, 155, 135), "Ryugu": (52, 52, 52), "Bennu": (60, 60, 62),
+    "Didymos": (165, 152, 135), "Dimorphos": (165, 152, 135), "Apophis": (170, 160, 145),
+    "Toutatis": (170, 160, 145), "Geographos": (175, 160, 140), "Castalia": (150, 145, 140),
+    "Golevka": (150, 145, 140), "Gaspra": (165, 150, 130), "Ida": (160, 150, 135), "Mathilde": (70, 68, 65),
+    "Steins": (205, 200, 195), "Lutetia": (150, 145, 140), "Donaldjohanson": (95, 92, 88), "Psyche": (145, 145, 145),
+    "Kleopatra": (140, 140, 140), "Eurybates": (75, 72, 70), "Polymele": (95, 82, 72), "Leucus": (100, 85, 72),
+    "Orus": (95, 82, 72), "Patroclus": (85, 80, 75), "Menoetius": (85, 80, 75),
+    # Centaurs, comet nuclei (among the darkest surfaces known), Kuiper-belt bodies.
+    "Chiron": (110, 110, 110), "Chariklo": (95, 85, 78), "1P/Halley": (55, 52, 50), "9P/Tempel 1": (60, 57, 54),
+    "81P/Wild 2": (58, 55, 52), "103P/Hartley 2": (55, 52, 50), "67P/Churyumov-Gerasimenko": (58, 55, 52),
+    "Arrokoth": (200, 115, 85), "1I/'Oumuamua": (150, 120, 100), "2I/Borisov": (60, 55, 50),
+    "3I/ATLAS": (70, 65, 60), "Dysnomia": (60, 60, 60), "Weywot": (100, 95, 90), "Vanth": (120, 115, 110),
 }
 
-COLUMNS = ["id", "name", "kind", "parent", "orbit_of", "frame", "ref_pole_ra_deg", "ref_pole_dec_deg", "epoch_jd",
+COLUMNS = ["id", "name", "kind", "category", "parent", "orbit_of", "frame", "ref_pole_ra_deg", "ref_pole_dec_deg", "epoch_jd",
            "a_au", "ecc", "incl_deg", "node_deg", "peri_deg", "mean_anom_deg",
            "a_rate_au_d", "ecc_rate_d", "incl_rate_deg_d", "node_rate_deg_d", "peri_rate_deg_d", "mean_motion_deg_d",
+           "libration_period_d", "libration_sin1_deg", "libration_cos1_deg", "libration_sin2_deg", "libration_cos2_deg",
+           "libration_sin3_deg", "libration_cos3_deg",
            "radius_km", "eq_radius_km", "shape_a_km", "shape_b_km", "shape_c_km",
            "mass_kg", "albedo", "abs_mag", "rot_period_h",
-           "pole_ra_deg", "pole_dec_deg", "w0_deg", "w_rate_deg_d", "synchronous",
+           "pole_ra_deg", "pole_dec_deg", "w0_deg", "w_rate_deg_d", "synchronous", "rotation_model", "shape_file",
            "color_r", "color_g", "color_b", "texture", "texture_synthetic", "night_texture", "cloud_texture",
            "ring_texture", "ring_inner_km", "ring_outer_km", "atmo_r", "atmo_g", "atmo_b", "atmo_strength",
            "source"]
@@ -279,18 +433,130 @@ def parse_planet_phys(page: str) -> pd.DataFrame:
     return pd.DataFrame(out)
 
 
+GAUSS_K_DEG = math.degrees(0.01720209895)  # mean motion (deg/day) of a 1 AU orbit about the Sun
+
+
 def sbdb_elements(js: dict) -> dict:
-    """Heliocentric ecliptic J2000 osculating elements and physical data from an SBDB answer."""
+    """Heliocentric ecliptic J2000 osculating elements and physical data from an SBDB answer.
+
+    For a hyperbolic orbit (e > 1), a is negative and the mean anomaly is the hyperbolic one,
+    M = e sinh H - H, growing at n = k / |a|^1.5 from zero at perihelion."""
     orbit = js["orbit"]
     el = {e["name"]: e["value"] for e in orbit["elements"]}
     phys = {p["name"]: p["value"] for p in js.get("phys_par", [])}
     f = lambda d, k: float(d[k]) if d.get(k) not in (None, "") else math.nan  # noqa: E731
     gm = f(phys, "GM")
-    return {"epoch_jd": float(orbit["epoch"]), "a_au": f(el, "a"), "ecc": f(el, "e"), "incl_deg": f(el, "i"),
-            "node_deg": f(el, "om"), "peri_deg": f(el, "w"), "mean_anom_deg": f(el, "ma"),
-            "mean_motion_deg_d": f(el, "n"), "radius_km": f(phys, "diameter") / 2.0,
-            "albedo": f(phys, "albedo"), "abs_mag": f(phys, "H"), "rot_period_h": f(phys, "rot_per"),
-            "mass_kg": gm * 1e9 / 6.6743e-11 if not math.isnan(gm) else math.nan}
+    out = {"epoch_jd": float(orbit["epoch"]), "a_au": f(el, "a"), "ecc": f(el, "e"), "incl_deg": f(el, "i"),
+           "node_deg": f(el, "om"), "peri_deg": f(el, "w"), "mean_anom_deg": f(el, "ma"),
+           "mean_motion_deg_d": f(el, "n"), "radius_km": f(phys, "diameter") / 2.0,
+           "albedo": f(phys, "albedo"), "abs_mag": f(phys, "H"), "rot_period_h": f(phys, "rot_per"),
+           "mass_kg": gm * 1e9 / 6.6743e-11 if not math.isnan(gm) else math.nan}
+    if math.isnan(out["mean_motion_deg_d"]) and not math.isnan(out["a_au"]):
+        out["mean_motion_deg_d"] = GAUSS_K_DEG / abs(out["a_au"]) ** 1.5
+    if math.isnan(out["mean_anom_deg"]) and f(el, "tp") == f(el, "tp"):
+        out["mean_anom_deg"] = out["mean_motion_deg_d"] * (out["epoch_jd"] - f(el, "tp"))
+    return out
+
+
+def sbdb_object(js: dict) -> dict:
+    """The SBDB's kind (a, c: asteroid, comet), orbit class code and NAIF id of a body. The SBDB
+    gives numbered asteroids the newer SPK ids (20000000 + number); the PCK uses the older
+    2000000 + number."""
+    obj = js.get("object", {})
+    spk = str(obj.get("spkid", ""))
+    if spk.isdigit() and 20_000_000 <= int(spk) < 20_000_000 + 1_000_000:
+        spk = str(2_000_000 + int(spk) - 20_000_000)
+    return {"kind": obj.get("kind", ""), "orbit_class": obj.get("orbit_class", {}).get("code", ""), "spkid": spk}
+
+
+def parse_pck(text: str) -> dict[str, list[float]]:
+    """The numeric assignments (NAME = ( values )) of a NAIF text kernel's data blocks. A later
+    assignment to a name replaces an earlier one, as in SPICE; non-numeric tokens are skipped."""
+    out: dict[str, list[float]] = {}
+    for block in re.findall(r"\\begindata(.*?)(?:\\begintext|\Z)", text, re.S):
+        for name, body in re.findall(r"(\w+)\s*=\s*\(([^)]*)\)", block):
+            vals = []
+            for tok in body.replace(",", " ").split():
+                try:
+                    vals.append(float(tok.replace("D", "E")))
+                except ValueError:
+                    pass
+            out[name] = vals
+    return out
+
+
+def pck_rotation(pck: dict, naif: str) -> tuple[float, float, float, float] | None:
+    """Pole RA, Dec, W0 and rate (constant terms) of a body in a PCK, or None."""
+    ra, dec, pm = (pck.get(f"BODY{naif}_{k}") for k in ("POLE_RA", "POLE_DEC", "PM"))
+    if not ra or not dec or not pm or len(pm) < 2:
+        return None
+    return ra[0], dec[0], pm[0], pm[1]
+
+
+def pck_radii(pck: dict, naif: str) -> tuple[float, float, float] | None:
+    r = pck.get(f"BODY{naif}_RADII")
+    return tuple(r[:3]) if r and len(r) >= 3 else None
+
+
+# ---- categories -----------------------------------------------------------------------------
+
+def jupiter_mean_longitude(elements: pd.DataFrame, jd: float) -> float:
+    """Jupiter's mean longitude (deg, ecliptic J2000) on a date, from the planet table."""
+    j = elements[elements["name"] == "Jupiter"].iloc[0]
+    return (j.L + j.L_dot * (jd - J2000_JD) / DAYS_PER_CENTURY) % 360.0
+
+
+def classify(name: str, sbdb_kind: str, orbit_class: str, el: dict, jupiter_lambda: float) -> tuple[str, str]:
+    """(kind, dynamical category) of a body orbiting the Sun.
+
+    The SBDB orbit class gives the broad group; the main belt is split at the Kirkwood gaps
+    (2.5 and 2.82 AU), Hildas (3:2 resonance with Jupiter) and Cybeles taken from the outer belt;
+    trojans placed at L4 or L5 by their mean longitude relative to Jupiter's; trans-Neptunian
+    objects sorted by the usual (Gladman-like) boundaries: plutinos (3:2 with Neptune) and twotinos
+    (2:1) by semi-major axis, the classical belt (a 40-47.4 AU, e < 0.24; cold if i < 5 deg and
+    e < 0.1), the scattered
+    disc (perihelion under 40 AU), detached objects and sednoids (perihelion beyond 50 AU)."""
+    a, e, i = el["a_au"], el["ecc"], el["incl_deg"]
+    q = a * (1 - e) if a > 0 else abs(a) * (e - 1)
+    if e >= 1.0 or orbit_class in ("HYP", "HYA"):
+        return "interstellar object", "interstellar (hyperbolic orbit)"
+    if sbdb_kind.startswith("c"):
+        return "comet", {"JFc": "Jupiter-family comet", "JFC": "Jupiter-family comet", "HTC": "Halley-type comet",
+                         "ETc": "Encke-type comet", "CTc": "Chiron-type comet"}.get(orbit_class, "long-period comet")
+    kind = "dwarf planet" if name in DWARF_PLANETS else "asteroid"
+    if orbit_class == "IEO":
+        return kind, "near-Earth asteroid (Atira)"
+    if orbit_class in ("ATE", "APO", "AMO"):
+        return kind, "near-Earth asteroid (" + {"ATE": "Aten", "APO": "Apollo", "AMO": "Amor"}[orbit_class] + ")"
+    if orbit_class == "MCA":
+        return kind, "Mars-crosser"
+    if orbit_class in ("IMB", "MBA", "OMB"):
+        if 3.7 <= a <= 4.2:
+            return kind, "Hilda (3:2 resonance with Jupiter)"
+        if 3.27 <= a < 3.7:
+            return kind, "Cybele asteroid"
+        zone = "inner" if a < 2.5 else "middle" if a < 2.82 else "outer"
+        return kind, f"{zone} main belt"
+    if orbit_class == "TJN":
+        lam = (el["node_deg"] + el["peri_deg"] + el["mean_anom_deg"]) % 360.0
+        ahead = (lam - jupiter_lambda + 180.0) % 360.0 - 180.0
+        return kind, "Jupiter trojan (" + ("leading, L4" if ahead > 0 else "trailing, L5") + ")"
+    if orbit_class == "CEN":
+        return ("centaur" if kind == "asteroid" else kind), "centaur"
+    if orbit_class == "TNO" or a > 30.1:
+        kind = kind if kind == "dwarf planet" else "trans-Neptunian object"
+        if 39.0 <= a <= 40.0:
+            return kind, "plutino (3:2 resonance with Neptune)"
+        if 47.4 <= a <= 48.4:
+            return kind, "twotino (2:1 resonance with Neptune)"
+        if q >= 50.0:
+            return kind, "sednoid (detached)"
+        if 40.0 < a < 47.4 and e < 0.24:
+            return kind, "cold classical Kuiper belt" if i < 5.0 and e < 0.1 else "hot classical Kuiper belt"
+        if q < 40.0:
+            return kind, "scattered disc"
+        return kind, "detached"
+    return kind, ""
 
 
 def _epoch_jd(s: str) -> float:
@@ -326,6 +592,16 @@ def plane_to_icrs(row: dict) -> np.ndarray:
     return np.column_stack([x, np.cross(z, x), z])
 
 
+def libration_deg(row: dict, dt: float) -> float:
+    """The periodic term added to the mean anomaly dt days after the epoch (0 if none)."""
+    period = row.get("libration_period_d", math.nan)
+    if not period or math.isnan(period):
+        return 0.0
+    w = 2.0 * math.pi * dt / period
+    return sum(row[f"libration_sin{k}_deg"] * math.sin(k * w) + row[f"libration_cos{k}_deg"] * math.cos(k * w)
+               for k in range(1, LIBRATION_HARMONICS + 1))
+
+
 def position_icrs(row: dict, jd: float) -> np.ndarray:
     """Position relative to the parent (AU, ICRF) from the row's linear-in-time elements."""
     dt = jd - row["epoch_jd"]
@@ -334,7 +610,8 @@ def position_icrs(row: dict, jd: float) -> np.ndarray:
     i = math.radians(row["incl_deg"] + row["incl_rate_deg_d"] * dt)
     node = math.radians(row["node_deg"] + row["node_rate_deg_d"] * dt)
     w = math.radians(row["peri_deg"] + row["peri_rate_deg_d"] * dt)
-    M = math.remainder(math.radians(row["mean_anom_deg"] + row["mean_motion_deg_d"] * dt), 2 * math.pi)
+    M = math.remainder(math.radians(row["mean_anom_deg"] + row["mean_motion_deg_d"] * dt + libration_deg(row, dt)),
+                       2 * math.pi)
     E = M if e < 0.8 else math.copysign(math.pi, M)
     for _ in range(30):
         E -= (E - e * math.sin(E) - M) / (1 - e * math.cos(E))
@@ -362,19 +639,20 @@ def _arg_of_latitude(row: dict, pos: np.ndarray) -> float:
     return math.atan2(y1, x1)
 
 
-def refit_moon(row: dict, truth_many) -> dict:
-    """Re-anchors a moon's mean elements at REFIT_EPOCH_JD and refines its mean motion.
+def refit_moon(row: dict, truth_many, spans: tuple[float, ...] = REFIT_SPANS_D, epoch: float = REFIT_EPOCH_JD) -> dict:
+    """Re-anchors a moon's mean elements at an epoch (REFIT_EPOCH_JD, or earlier where
+    Horizons' ephemeris of the moon ends sooner) and refines its mean motion.
 
     truth_many(jds) gives the true planetocentric ICRF positions (AU). The node and periapsis are
     propagated to the new epoch; the orbit plane, eccentricity and periapsis are fitted to the
     truth over one orbit from there. The mean
     anomaly is set so the model matches the truth at the epoch, then the mean motion is corrected
     from the phase error at steadily longer spans back (each step's error is small enough to
-    unwrap). Returns the corrected row.
+    unwrap). spans: the steps back (days). Returns the corrected row.
     """
     r = dict(row)
     truth = lambda jd: truth_many([jd])[0]  # noqa: E731
-    t0 = REFIT_EPOCH_JD
+    t0 = epoch
     dt = t0 - r["epoch_jd"]
     for k, rate in (("node_deg", "node_rate_deg_d"), ("peri_deg", "peri_rate_deg_d"),
                     ("mean_anom_deg", "mean_motion_deg_d")):
@@ -418,11 +696,64 @@ def refit_moon(row: dict, truth_many) -> dict:
         r["ecc"], r["peri_deg"] = ecc, omega
         r["mean_anom_deg"] = (u0 - omega) % 360.0
 
-    for span in (0.0, *REFIT_SPANS_D):
+    for span in (0.0, *spans):
         if span > 0:
             r["mean_motion_deg_d"] -= phase_error_deg(r, t0 - span, truth(t0 - span)) / span
         r["mean_anom_deg"] = (r["mean_anom_deg"] + phase_error_deg(r, t0, truth(t0))) % 360.0
     return r
+
+
+def fit_libration(row: dict, truth_many) -> dict:
+    """Fits a resonant moon's longitude libration: the phase error of the refitted orbit over
+    LIBRATION_SPAN_D before the epoch, as an offset, a rate, and LIBRATION_HARMONICS harmonics of
+    one period (searched over LIBRATION_PERIODS_D). The offset and rate correct the mean anomaly
+    and mean motion; the harmonics become the libration term. Returns the corrected row."""
+    r = dict(row)
+    t0 = r["epoch_jd"]
+    jds = [float(t) for t in np.arange(t0 - LIBRATION_SPAN_D, t0 + 1e-6, LIBRATION_STEP_D)]
+    truth = np.vstack([truth_many(jds[k:k + 50]) for k in range(0, len(jds), 50)])
+    d = np.degrees(np.unwrap(np.radians([phase_error_deg(r, jd, p) for jd, p in zip(jds, truth)])))
+    x = np.array(jds) - t0
+    best = None
+    for period in np.arange(LIBRATION_PERIODS_D[0], LIBRATION_PERIODS_D[1], 2.0):
+        w = 2.0 * math.pi * x / period
+        design = np.column_stack([np.ones_like(x), x] + [f(k * w) for k in range(1, LIBRATION_HARMONICS + 1)
+                                                         for f in (np.sin, np.cos)])
+        c, *_ = np.linalg.lstsq(design, d, rcond=None)
+        rms = float(np.sqrt(np.mean((design @ c - d) ** 2)))
+        if best is None or rms < best[0]:
+            best = (rms, period, c)
+    _, period, c = best
+    r["mean_anom_deg"] = (r["mean_anom_deg"] + c[0]) % 360.0
+    r["mean_motion_deg_d"] += c[1]
+    r["libration_period_d"] = float(period)
+    for k in range(1, LIBRATION_HARMONICS + 1):
+        r[f"libration_sin{k}_deg"], r[f"libration_cos{k}_deg"] = float(c[2 * k]), float(c[2 * k + 1])
+    return r
+
+
+def horizons_elements(fetch_text, target: str, center: str, jd: float) -> dict:
+    """Osculating elements (ecliptic J2000) of target about center's body centre on a date, from
+    JPL Horizons, as row fields; None if Horizons has no masses to compute them."""
+    res = json.loads(fetch_text(target, center, [jd], "ELEMENTS"))["result"]
+    if "$$SOE" not in res:
+        return None
+    v = [float(x) for x in res.split("$$SOE")[1].split("$$EOE")[0].strip().split(",")[2:14]]
+    ec, qr, inc, om, w, tp, n, ma, ta, a, ad, pr = v
+    return {"frame": "ecliptic", "ref_pole_ra_deg": math.nan, "ref_pole_dec_deg": math.nan, "epoch_jd": jd,
+            "a_au": a, "ecc": ec, "incl_deg": inc, "node_deg": om, "peri_deg": w, "mean_anom_deg": ma,
+            "mean_motion_deg_d": n, "a_rate_au_d": 0.0, "ecc_rate_d": 0.0, "incl_rate_deg_d": 0.0,
+            "node_rate_deg_d": 0.0, "peri_rate_deg_d": 0.0}
+
+
+_MONTHS = {m: i + 1 for i, m in enumerate("JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split())}
+
+
+def horizons_ephemeris_end(message: str) -> float | None:
+    """The JD at which Horizons says a target's ephemeris ends ("No ephemeris for target ... after
+    A.D. 2018-JAN-17 ..."), or None."""
+    m = re.search(r"No ephemeris for target.*?after A\.D\. (\d{4})-([A-Z]{3})-(\d{2})", message, re.S)
+    return _epoch_jd(f"{m.group(1)}-{_MONTHS[m.group(2)]:02d}-{m.group(3)}") if m else None
 
 
 def horizons_vectors(fetch_text, target: str, center: str, jds: list[float]) -> np.ndarray:
@@ -441,9 +772,10 @@ def horizons_vectors(fetch_text, target: str, center: str, jds: list[float]) -> 
 
 def _row(name: str, kind: str, parent: str, **kw) -> dict:
     r = {c: math.nan for c in COLUMNS}
-    r.update({"id": name.lower(), "name": name, "kind": kind, "parent": parent, "orbit_of": "body",
-              "frame": "ecliptic", "synchronous": 0, "texture": "", "texture_synthetic": 0, "night_texture": "", "cloud_texture": "",
-              "ring_texture": "", "ref_pole_ra_deg": math.nan, "ref_pole_dec_deg": math.nan})
+    r.update({"id": slug(name), "name": name, "kind": kind, "category": "", "parent": parent, "orbit_of": "body",
+              "frame": "ecliptic", "synchronous": 0, "rotation_model": "", "shape_file": "", "texture": "",
+              "texture_synthetic": 0, "night_texture": "", "cloud_texture": "", "ring_texture": "",
+              "ref_pole_ra_deg": math.nan, "ref_pole_dec_deg": math.nan})
     r.update(kw)
     return r
 
@@ -466,16 +798,30 @@ def planets(elements: pd.DataFrame, phys: pd.DataFrame) -> list[dict]:
     return rows
 
 
-def moons(elements: pd.DataFrame, phys: pd.DataFrame) -> list[dict]:
+def _plausible_mass(mass_kg: float, radius_km: float) -> float:
+    """The mass, or NaN if none (zero) or it implies a density above 6 g/cm^3 (a misread cell)."""
+    if math.isnan(mass_kg) or mass_kg <= 0:
+        return math.nan
+    if math.isnan(radius_km) or radius_km <= 0:
+        return mass_kg
+    density = mass_kg / (4.0 / 3.0 * math.pi * (radius_km * 1e3) ** 3)
+    return mass_kg if density <= 6000.0 else math.nan
+
+
+def moons(elements: pd.DataFrame, phys: pd.DataFrame, pck: dict) -> list[dict]:
     rows = []
     for name, albedo in MOONS.items():
         hit = elements[elements["Satellite"] == name]
         if hit.empty:
             raise ValueError(f"{name} is not in the satellite element table")
         e = hit.iloc[0]
+        code = str(e["Code"]).strip()
         ph = phys[phys["satellite"] == name]
         radius = float(ph["radius_km"].iloc[0]) if not ph.empty else math.nan
         gm = float(ph["gm_km3_s2"].iloc[0]) if not ph.empty else math.nan
+        axes = SMALL_MOON_AXES.get(name) or pck_radii(pck, code)
+        if name in SMALL_MOON_AXES or (math.isnan(radius) and axes):
+            radius = math.prod(axes) ** (1.0 / 3.0)
         period = _num(e["P (days)"])
         incl = _num(e["i (deg)"])
         p_apsis, p_node = _num(e["P apsis (yr)"]), _num(e["P node (yr)"])
@@ -494,23 +840,81 @@ def moons(elements: pd.DataFrame, phys: pd.DataFrame) -> list[dict]:
             ref_pole = IAU_ROTATION[e["Planet"]][:2]
         else:
             ref_pole = (math.nan, math.nan)
+        # Most moons keep one face to their planet; some spin freely, Hyperion tumbles.
+        own_spin = name in MOON_ROTATION_H or name in CHAOTIC
         rows.append(_row(
-            name, "moon", e["Planet"].lower(),
+            name, "moon", e["Planet"].lower(), category=MOON_CATEGORY.get(name, ""),
+            orbit_of="barycentre" if name in ORBIT_BARYCENTRE else "body",
             frame=frame, ref_pole_ra_deg=ref_pole[0], ref_pole_dec_deg=ref_pole[1],
             epoch_jd=_epoch_jd(e["Epoch (TDB)"]), a_au=_num(e["a (km)"]) / AU_KM, ecc=_num(e["e"]), incl_deg=incl,
             node_deg=_num(e["node (deg)"]), peri_deg=_num(e["ω (deg)"]), mean_anom_deg=_num(e["M (deg)"]),
             a_rate_au_d=0.0, ecc_rate_d=0.0, incl_rate_deg_d=0.0, node_rate_deg_d=node_rate, peri_rate_deg_d=peri_rate,
             mean_motion_deg_d=360.0 / period - node_rate - peri_rate,
-            radius_km=radius, mass_kg=gm * 1e9 / 6.6743e-11, albedo=albedo,
-            abs_mag=abs_mag_from_size(radius, albedo), rot_period_h=period * 24.0, synchronous=1,
+            radius_km=radius, mass_kg=_plausible_mass(gm * 1e9 / 6.6743e-11, radius), albedo=albedo,
+            abs_mag=abs_mag_from_size(radius, albedo),
+            rot_period_h=MOON_ROTATION_H.get(name, math.nan) if own_spin else period * 24.0,
+            synchronous=0 if own_spin else 1, _naif=code,
             source="JPL planetary satellite mean elements and physical parameters"))
     return rows
 
 
-def minor_bodies(fetch_sbdb, dwarf_phys: pd.DataFrame) -> list[dict]:
+def small_body_moons(fetch_horizons) -> list[dict]:
+    """Moons of small bodies: an orbit fitted to JPL Horizons, relative to the primary body.
+
+    Horizons gives these moons' positions about the primary (its id: 9 followed by the moon's
+    after its leading 1). The starting orbit is Horizons' osculating one where it knows the masses;
+    otherwise (Patroclus-Menoetius) a circular orbit with the published period, whose semi-major
+    axis is the mean distance. refit_moon then fits the plane, eccentricity (below 0.2), phase and
+    period to Horizons over a year (the DART impact changed Dimorphos' orbit in 2022).
+    """
     rows = []
-    for name, (des, kind) in MINOR_BODIES.items():
-        el = sbdb_elements(fetch_sbdb(des))
+    for name, (tid, primary, period, radius, albedo, mass, category) in SMALL_BODY_MOONS.items():
+        center = "9" + tid[1:]
+        truth = lambda jds, t=tid, c=center: horizons_vectors(fetch_horizons, t, c, jds)  # noqa: E731
+        jds = [REFIT_EPOCH_JD + period * k / ECC_FIT_SAMPLES for k in range(ECC_FIT_SAMPLES)]
+        dist = np.linalg.norm(truth(jds), axis=1)
+        start = _row(name, "moon", slug(primary), category=category, epoch_jd=REFIT_EPOCH_JD,
+                     a_au=float(dist.mean()), ecc=0.0, incl_deg=0.0, node_deg=0.0, peri_deg=0.0, mean_anom_deg=0.0,
+                     a_rate_au_d=0.0, ecc_rate_d=0.0, incl_rate_deg_d=0.0, node_rate_deg_d=0.0, peri_rate_deg_d=0.0,
+                     mean_motion_deg_d=360.0 / period, radius_km=radius, mass_kg=mass, albedo=albedo,
+                     abs_mag=abs_mag_from_size(radius, albedo), rot_period_h=period * 24.0, synchronous=1,
+                     source=f"JPL Horizons satellite solution ({tid}): orbit fitted to its positions")
+        osc = horizons_elements(fetch_horizons, tid, center, REFIT_EPOCH_JD)
+        if osc:
+            start.update(osc)
+        r = refit_moon(start, truth, spans=SMALL_BODY_MOON_SPANS_D)
+        if not osc:
+            r["a_au"] = float(dist.mean()) / (1.0 + r["ecc"] ** 2 / 2.0)  # mean distance = a (1 + e^2 / 2)
+        r["rot_period_h"] = 360.0 / r["mean_motion_deg_d"] * 24.0
+        rows.append(r)
+    return rows
+
+
+def horizons_small_body(des: str, sbdb_kind: str) -> str:
+    """The Horizons command for an SBDB designation: a numbered asteroid by number, a comet's
+    apparition closest to now, an interstellar object by designation."""
+    if des.isdigit():
+        return f"{des};"
+    return f"DES={des}; CAP;" if sbdb_kind.startswith("c") else f"DES={des};"
+
+
+def minor_bodies(fetch_sbdb, dwarf_phys: pd.DataFrame, planet_el: pd.DataFrame, fetch_horizons=None) -> list[dict]:
+    """Bodies orbiting the Sun, from the SBDB. Osculating elements drift away from their epoch
+    (comets most, pushed by Jupiter and their own outgassing), so where the SBDB's epoch is more
+    than STALE_EPOCH_D from REFIT_EPOCH_JD, Horizons' osculating elements on REFIT_EPOCH_JD are
+    used instead (Pluto keeps the SBDB's: its orbit is the Pluto-Charon barycentre's)."""
+    rows = []
+    for name, des in MINOR_BODIES.items():
+        js = fetch_sbdb(des)
+        el, obj = sbdb_elements(js), sbdb_object(js)
+        source = f"JPL Small-Body Database ({des})"
+        if fetch_horizons and name != "Pluto" and abs(el["epoch_jd"] - REFIT_EPOCH_JD) > STALE_EPOCH_D:
+            osc = horizons_elements(fetch_horizons, horizons_small_body(des, obj["kind"]), "10", REFIT_EPOCH_JD)
+            if osc and (osc["ecc"] < 1.0) == (el["ecc"] < 1.0):
+                if osc["ecc"] >= 1.0:  # the SBDB's hyperbolic mean motion and anomaly, at the new epoch
+                    osc["mean_motion_deg_d"] = GAUSS_K_DEG / abs(osc["a_au"]) ** 1.5
+                el.update({k: v for k, v in osc.items() if k in el})
+                source += "; elements: JPL Horizons, osculating on 2026-01-01"
         p = dwarf_phys[dwarf_phys["name"] == name]
         if not p.empty:  # JPL's dwarf-planet table where it has a value, else SBDB
             p = p.iloc[0]
@@ -521,12 +925,61 @@ def minor_bodies(fetch_sbdb, dwarf_phys: pd.DataFrame) -> list[dict]:
                 el["eq_radius_km"] = float(p["eq_radius_km"])
         if name in EXTRA_PHYS and math.isnan(el["radius_km"]):
             el["radius_km"], el["albedo"], el["mass_kg"] = EXTRA_PHYS[name]
+        el["radius_km"] = RADIUS_OVERRIDE.get(name, el["radius_km"])
+        kind, category = classify(name, obj["kind"], obj["orbit_class"], el,
+                                  jupiter_mean_longitude(planet_el, el["epoch_jd"]))
+        if math.isnan(el["albedo"]):
+            el["albedo"] = EXTRA_ALBEDO.get(name, COMET_ALBEDO if kind == "comet" else math.nan)
+        if name in BARYCENTRIC_PRIMARY_MASS:
+            el["mass_kg"] = BARYCENTRIC_PRIMARY_MASS[name]
         if math.isnan(el["abs_mag"]) and not math.isnan(el["radius_km"]) and not math.isnan(el["albedo"]):
             el["abs_mag"] = abs_mag_from_size(el["radius_km"], el["albedo"])
-        rows.append(_row(name, kind, "sun", orbit_of="barycentre" if name == "Pluto" else "body",
+        barycentric = name == "Pluto" or name in BARYCENTRIC_PRIMARY_MASS
+        rows.append(_row(name, kind, "sun", category=category, orbit_of="barycentre" if barycentric else "body",
                          a_rate_au_d=0.0, ecc_rate_d=0.0, incl_rate_deg_d=0.0, node_rate_deg_d=0.0,
-                         peri_rate_deg_d=0.0, source=f"JPL Small-Body Database ({des})", **el))
+                         peri_rate_deg_d=0.0, _naif=NAIF_ALIAS.get(name, obj["spkid"]), source=source, **el))
     return rows
+
+
+def set_rotation(r: dict, pck: dict) -> None:
+    """The rotation model of a body, in order of preference: the IAU's (WGCCRE table, or NAIF's
+    PCK), a published pole and period, a synchronous moon (the engine turns it to its planet),
+    or the orbit's pole with the light-curve period (approximate: the pole and phase are guesses).
+    """
+    name = r["name"]
+    model = IAU_ROTATION.get(name) or pck_rotation(pck, r.get("_naif", ""))
+    if model:
+        r["pole_ra_deg"], r["pole_dec_deg"], r["w0_deg"], r["w_rate_deg_d"] = model
+        r["synchronous"], r["rotation_model"] = 0, "IAU" if name in IAU_ROTATION else "IAU (NAIF PCK)"
+    elif name in PUBLISHED_ROTATION:
+        r["pole_ra_deg"], r["pole_dec_deg"], r["w_rate_deg_d"] = PUBLISHED_ROTATION[name]
+        r["w0_deg"], r["rotation_model"] = 0.0, "published pole and period"
+    elif name in CHAOTIC:
+        r["w_rate_deg_d"], r["rotation_model"] = 0.0, "chaotic"
+    elif r["synchronous"]:
+        r["rotation_model"] = "synchronous"
+    elif not math.isnan(r["rot_period_h"]) and r["rot_period_h"] > 0:
+        r["w_rate_deg_d"], r["rotation_model"] = 360.0 * 24.0 / r["rot_period_h"], "approximate"
+    else:
+        r["w_rate_deg_d"], r["rotation_model"] = 0.0, "unknown"
+
+
+def set_shape(r: dict, pck: dict, shape_raw: Path, shape_out: Path, refetch: bool) -> None:
+    """A shape model's mesh where one exists (and its volume-equivalent radius); otherwise the
+    published triaxial ellipsoid of a small moon or asteroid, if its axes differ."""
+    name = r["name"]
+    if name in SHAPES:
+        file, st = build_shape(name, shape_raw, shape_out, refetch)
+        r["shape_file"] = file
+        r["radius_km"] = st["radius_km"]
+        r["shape_a_km"], r["shape_b_km"], r["shape_c_km"] = st["shape_a_km"], st["shape_b_km"], st["shape_c_km"]
+        r["source"] += "; shape model: " + SHAPES[name].credit
+        return
+    axes = SHAPE.get(name) or SMALL_MOON_AXES.get(name)
+    if not axes and name in PCK_ELLIPSOID:
+        axes = pck_radii(pck, r.get("_naif", ""))
+    if axes and max(axes) - min(axes) > 1e-6:
+        r["shape_a_km"], r["shape_b_km"], r["shape_c_km"] = axes
 
 
 def _mean_color(path: Path) -> tuple[int, int, int]:
@@ -550,38 +1003,60 @@ def build(build_dir: Path, refetch: bool = False) -> tuple[pd.DataFrame, dict]:
     planet_phys = parse_planet_phys(page(PLANET_PHYS_URL, "planet_phys.html"))
     sat_el = parse_sat_elements(page(SAT_ELEMENTS_URL, "sat_elements.html"))
     sat_phys = parse_sat_phys(page(SAT_PHYS_URL, "sat_phys.html"))
+    pck = parse_pck(cached(raw / "pck00011.tpc", lambda: get(PCK_URL, timeout=120), refetch).read_text())
 
     def fetch_sbdb(des: str) -> dict:
         path = cached(raw / f"sbdb_{des}_full.json",
                       lambda: get(SBDB_API, {"sstr": des, "phys-par": "1", "full-prec": "1"}, timeout=120), refetch)
         return json.loads(path.read_text())
 
-    def fetch_horizons(target: str, center: str, jds: list[float]) -> str:
+    def fetch_horizons(target: str, center: str, jds: list[float], ephem: str = "VECTORS") -> str:
         tlist = " ".join(f"'{jd:.6f}'" for jd in jds)
-        q = {"format": "json", "COMMAND": f"'{target}'", "EPHEM_TYPE": "VECTORS", "CENTER": f"'500@{center}'",
-             "REF_PLANE": "FRAME", "REF_SYSTEM": "ICRF", "OUT_UNITS": "AU-D", "VEC_TABLE": "1",
-             "CSV_FORMAT": "YES", "TLIST": tlist, "TLIST_TYPE": "JD", "TIME_TYPE": "TDB", "OBJ_DATA": "NO"}
+        q = {"format": "json", "COMMAND": f"'{target}'", "EPHEM_TYPE": ephem, "CENTER": f"'500@{center}'",
+             "REF_SYSTEM": "ICRF", "OUT_UNITS": "AU-D", "CSV_FORMAT": "YES", "TLIST": tlist, "TLIST_TYPE": "JD",
+             "TIME_TYPE": "TDB", "OBJ_DATA": "NO"}
+        q.update({"REF_PLANE": "FRAME", "VEC_TABLE": "1"} if ephem == "VECTORS" else {"REF_PLANE": "ECLIPTIC"})
         key = f"{jds[0]:.4f}" + (f"_{len(jds)}_{jds[-1]:.4f}" if len(jds) > 1 else "")
-        name = f"horizons_{target}_{center}_{key}.json"
+        safe = re.sub(r"[^A-Za-z0-9]+", "_", target).strip("_")
+        name = f"horizons_{safe}_{center}_{key}" + ("" if ephem == "VECTORS" else "_elements") + ".json"
         return cached(raw / "horizons" / name, lambda: get(HORIZONS_API, q, timeout=120), refetch).read_text()
 
     (raw / "horizons").mkdir(exist_ok=True)
     moon_rows = []
-    for r in moons(sat_el, sat_phys):
-        target, center = HORIZONS_ID[r["name"]], HORIZONS_ID[r["parent"].capitalize()]
-        fitted = refit_moon(r, lambda jds, t=target, c=center: horizons_vectors(fetch_horizons, t, c, jds))
+    for r in moons(sat_el, sat_phys, pck):
+        parent = r["parent"].capitalize()
+        target = r["_naif"]
+        center = HORIZONS_BARYCENTRE[parent] if r["orbit_of"] == "barycentre" else HORIZONS_ID[parent]
+        truth = lambda jds, t=target, c=center: horizons_vectors(fetch_horizons, t, c, jds)  # noqa: E731
+        if r["name"] in OSCULATING:
+            r.update(horizons_elements(fetch_horizons, target, center, REFIT_EPOCH_JD))
+            r["source"] += "; osculating elements from JPL Horizons"
+            moon_rows.append(r)
+            continue
+        try:
+            fitted = refit_moon(r, truth)
+        except ValueError as ex:
+            # Some small moons' ephemerides end with the mission that tracked them (Cassini):
+            # fit them a month before the end and carry the fitted motion forward.
+            end = horizons_ephemeris_end(str(ex))
+            if end is None:
+                raise
+            fitted = refit_moon(r, truth, epoch=math.floor(end) - 30.5)
         fitted["source"] += "; plane, eccentricity, phase and mean motion fitted to JPL Horizons"
+        if r["name"] in LIBRATING:
+            fitted = fit_libration(fitted, truth)
+            fitted["source"] += ", with its libration"
         moon_rows.append(fitted)
-    rows = planets(planet_el, planet_phys) + minor_bodies(fetch_sbdb, planet_phys) + moon_rows
+    rows = (planets(planet_el, planet_phys) + minor_bodies(fetch_sbdb, planet_phys, planet_el, fetch_horizons) + moon_rows
+            + small_body_moons(fetch_horizons))
 
-    # Orientation: IAU poles and prime meridians; a synchronous moon without an IAU model is
-    # oriented by the engine (it keeps one face to its planet).
+    # Orientation and shape.
+    shape_raw = raw_dir("solar/shapes")
+    shape_out = build_dir / "shapes"
+    shape_out.mkdir(exist_ok=True)
     for r in rows:
-        if r["name"] in IAU_ROTATION:
-            r["pole_ra_deg"], r["pole_dec_deg"], r["w0_deg"], r["w_rate_deg_d"] = IAU_ROTATION[r["name"]]
-            r["synchronous"] = 0
-        if r["name"] in SHAPE:
-            r["shape_a_km"], r["shape_b_km"], r["shape_c_km"] = SHAPE[r["name"]]
+        set_rotation(r, pck)
+        set_shape(r, pck, shape_raw, shape_out, refetch)
 
     # Image maps, copied into the build; mean colours from the maps where there is one.
     tex_raw = raw_dir("solar/textures")
@@ -612,11 +1087,12 @@ def build(build_dir: Path, refetch: bool = False) -> tuple[pd.DataFrame, dict]:
         r["color_r"], r["color_g"], r["color_b"] = color
 
     df = pd.DataFrame(rows, columns=COLUMNS)
-    stats = {"bodies": int(len(df)), "planets": int((df["kind"] == "planet").sum()),
-             "dwarf_planets": int((df["kind"] == "dwarf planet").sum()),
-             "other_minor_bodies": int(df["kind"].isin(["asteroid", "trans-Neptunian object"]).sum()),
-             "moons": int((df["kind"] == "moon").sum()), "with_image_map": int(((df["texture"] != "") & (df["texture_synthetic"] == 0)).sum()),
-             "with_illustrative_map": int((df["texture_synthetic"] == 1).sum())}
+    kinds = df["kind"].value_counts()
+    stats = {"bodies": int(len(df)), **{k.replace(" ", "_") + "s": int(v) for k, v in kinds.items()},
+             "with_image_map": int(((df["texture"] != "") & (df["texture_synthetic"] == 0)).sum()),
+             "with_illustrative_map": int((df["texture_synthetic"] == 1).sum()),
+             "with_shape_model": int((df["shape_file"] != "").sum()),
+             "with_ellipsoid": int(((df["shape_file"] == "") & df["shape_a_km"].notna()).sum())}
     return df, stats
 
 

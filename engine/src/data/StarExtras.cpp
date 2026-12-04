@@ -78,6 +78,13 @@ void StarExtras::load(const std::string& dir, size_t recordCount) {
             p.massKind = t.str("mass_kind");
             p.eqTempK = t.num("eq_temp_k");
             p.insolEarth = t.num("insol_earth");
+            p.densityGcc = t.num("density_gcc");
+            p.radiusEstEarth = t.num("radius_est_earth");
+            p.eqTempEstK = t.num("eq_temp_est_k");
+            p.sizeClass = t.str("size_class");
+            p.tempClass = t.str("temp_class");
+            p.planetClass = t.str("planet_class");
+            p.hostSpType = t.str("host_sp_type");
             p.hostTeffK = t.num("host_teff_k");
             p.hostMassMsun = t.num("host_mass_msun");
             p.hostRadiusRsun = t.num("host_radius_rsun");

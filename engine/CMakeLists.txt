@@ -23,6 +23,7 @@ add_executable(stellar
     src/app/main.cpp
     src/data/Labels.cpp
     src/data/SolarSystem.cpp
+    src/data/ExoPlanets.cpp
     src/data/StarExtras.cpp
     src/data/StarInfo.cpp
     src/data/StarCatalog.cpp

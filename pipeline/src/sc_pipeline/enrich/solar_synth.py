@@ -128,8 +128,9 @@ def _relative_luminance(bands: np.ndarray, weight: np.ndarray) -> np.ndarray:
 
 
 def synthesize(name: str, sources: dict[str, tuple[np.ndarray, np.ndarray]], mean_srgb: tuple[int, int, int],
-               contrast: float, w: int = MAP_WIDTH) -> np.ndarray:
-    """The linear-RGB map (w/2, w, 3) of one body from the sources' (relative luminance, trust)."""
+               contrast: float, w: int = MAP_WIDTH, samples_per_source: int = SAMPLES_PER_SOURCE) -> np.ndarray:
+    """The linear-RGB map (w/2, w, 3) of one body from the sources' (relative luminance, trust),
+    every source in `sources` sampled samples_per_source times."""
     rng = np.random.default_rng(zlib.crc32(name.encode()))
     noise = _Noise(rng)
     v = _unit_vectors(w)
@@ -140,7 +141,7 @@ def synthesize(name: str, sources: dict[str, tuple[np.ndarray, np.ndarray]], mea
     warp = np.stack([noise.fbm(v * 4.0 + offs[j]) - 0.5 for j in range(3)], axis=2)
     bent = v + warp * (2.0 * WARP)
     bent /= np.linalg.norm(bent, axis=2, keepdims=True)
-    for k, src in enumerate(SOURCES * SAMPLES_PER_SOURCE):
+    for src in tuple(sources) * samples_per_source:
         lum, weight = sources[src]
         d = bent @ _random_rotation(rng).T
         # Trust a sample where its source was imaged, and not in the stretched polar rows.
@@ -158,18 +159,23 @@ def synthesize(name: str, sources: dict[str, tuple[np.ndarray, np.ndarray]], mea
     return rel[..., None] * target
 
 
+def mosaic_source(src: str, raw: Path, refetch: bool, max_lat: float | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """One body's mosaic as a synthesis source: (relative luminance, trust), trusted only where
+    imaged and south of max_lat (default SOURCE_MAX_LAT, else 90 deg)."""
+    bands, weight = load_mosaic(mosaic_path(src, raw, refetch), MOON_MAPS[src])
+    h = weight.shape[0]
+    lat = 90.0 - (np.arange(h) + 0.5) * 180.0 / h
+    top = max_lat if max_lat is not None else SOURCE_MAX_LAT.get(src, 90.0)
+    north = np.clip((top - lat) / 10.0, 0.0, 1.0)[:, None]  # fade over 10 deg
+    return _relative_luminance(bands, weight), _feathered(weight * (north >= 1.0)) * north
+
+
 def build_synthetic_maps(names: list[str], raw: Path, out_dir: Path, colors: dict, refetch: bool) -> dict[str, str]:
     """Writes the illustrative maps of the given bodies; returns {name: file}."""
     wanted = [n for n in names if n in SYNTHETIC]
     if not wanted:
         return {}
-    sources = {}
-    for src in SOURCES:
-        bands, weight = load_mosaic(mosaic_path(src, raw, refetch), MOON_MAPS[src])
-        h = weight.shape[0]
-        lat = 90.0 - (np.arange(h) + 0.5) * 180.0 / h
-        north = np.clip((SOURCE_MAX_LAT[src] - lat) / 10.0, 0.0, 1.0)[:, None]  # fade over 10 deg
-        sources[src] = (_relative_luminance(bands, weight), _feathered(weight * (north >= 1.0)) * north)
+    sources = {src: mosaic_source(src, raw, refetch) for src in SOURCES}
     files = {}
     for n in wanted:
         print(f"  illustrative map of {n} ...", flush=True)
