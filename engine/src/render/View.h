@@ -15,6 +15,7 @@ struct View {
     uint32_t height = 0;
     float pixelScale = 1; // pixels per point (Retina = 2)
     float fovY = 1.0f;    // vertical field of view, radians
+    DVec3 forward{1, 0, 0}, right{0, 1, 0}, up{0, 0, 1};  // camera basis (unit)
 };
 
 struct ScreenRect {

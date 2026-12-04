@@ -50,6 +50,33 @@ bool writePNG(const std::string& path, uint32_t width, uint32_t height, const ui
     }
 }
 
+bool loadImage(const std::string& path, uint32_t& width, uint32_t& height, std::vector<uint8_t>& bgra) {
+    @autoreleasepool {
+        NSURL* url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path.c_str()]];
+        CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)url, nullptr);
+        if (!src) return false;
+        CGImageRef image = CGImageSourceCreateImageAtIndex(src, 0, nullptr);
+        CFRelease(src);
+        if (!image) return false;
+        width = uint32_t(CGImageGetWidth(image));
+        height = uint32_t(CGImageGetHeight(image));
+        bgra.assign(size_t(width) * height * 4, 0);
+        // Drawn into an sRGB context, so the stored values pass through unconverted.
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef ctx = CGBitmapContextCreate(bgra.data(), width, height, 8, size_t(width) * 4, cs,
+                                                 (CGBitmapInfo)kCGBitmapByteOrder32Little | (CGBitmapInfo)kCGImageAlphaPremultipliedFirst);
+        bool ok = ctx != nullptr;
+        if (ctx) {
+            CGContextSetBlendMode(ctx, kCGBlendModeCopy);
+            CGContextDrawImage(ctx, CGRectMake(0, 0, width, height), image);
+            CGContextRelease(ctx);
+        }
+        CGColorSpaceRelease(cs);
+        CGImageRelease(image);
+        return ok;
+    }
+}
+
 FrameScope::FrameScope() : token_(objc_autoreleasePoolPush()) {}
 FrameScope::~FrameScope() { objc_autoreleasePoolPop(token_); }
 

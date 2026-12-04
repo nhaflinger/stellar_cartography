@@ -22,6 +22,7 @@ constexpr uint8_t Named = 1 << 2;
 constexpr uint8_t EstimatedColor = 1 << 3;
 constexpr uint8_t Variable = 1 << 4;
 constexpr uint8_t Multiple = 1 << 5;
+constexpr uint8_t Body = 1 << 6;  // engine only: a Solar System body appended after the stars (app/SolarBodies)
 }  // namespace StarFlag
 
 // One SCPH v1 record (stars.phys): estimated physical parameters, same order as stars.
