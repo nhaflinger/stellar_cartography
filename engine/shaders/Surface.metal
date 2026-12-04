@@ -32,6 +32,7 @@ struct SurfaceOut {
     float3 granOffB [[flat]];
     float2 granW [[flat]];
     float granFine [[flat]];
+    float granVisible [[flat]];  // 0 once the cells are under ~half a pixel: they only alias into noise
     uint iid [[flat]];
 };
 
@@ -91,6 +92,10 @@ vertex SurfaceOut surfaceVertex(uint vid [[vertex_id]], uint iid [[instance_id]]
         o.granW = float2(wA, wB) / sqrt(wA * wA + wB * wB);
         float finePx = angR / u.pixelAngle / (16.0 * 2.7 * max(s.granScale, 1e-6));
         o.granFine = smoothstep(1.5, 3.0, finePx);
+        // Cell size on screen at the disk centre. Red dwarfs' granules (~1e-4 of the radius) stay
+        // far below a pixel except when skimming the surface; then the taps are skipped.
+        float cellPx = angR / u.pixelAngle / (16.0 * max(s.granScale, 1e-6));
+        o.granVisible = smoothstep(0.5, 1.0, cellPx);
     }
     o.iid = iid;
     return o;
@@ -150,7 +155,7 @@ fragment half4 surfaceFragment(SurfaceOut in [[stage_in]], constant SurfaceUnifo
 
         // Granulation, cross-faded between two offsets that jump while their weight is zero.
         float g = 1.0;
-        if (in.granContrast > 0.0) {
+        if (in.granContrast * in.granVisible > 0.0) {
             const float3 oA = in.granOffA, oB = in.granOffB;
             float3 q = Nl * in.granScale;
             const bias b(in.granBlur);
@@ -161,7 +166,7 @@ fragment half4 surfaceFragment(SurfaceOut in [[stage_in]], constant SurfaceUnifo
             if (in.granFine > 0.0)
                 t = (t + 0.5 * in.granFine * (float(gran.sample(kGran, q * 2.7 + oA.zxy, b).r) - 0.5)) *
                     rsqrt(1.0 + 0.25 * in.granFine * in.granFine);
-            g = 1.0 + in.granContrast * t / 0.2;
+            g = 1.0 + in.granContrast * in.granVisible * t / 0.2;
         }
 
         // Sunspots and faculae.
