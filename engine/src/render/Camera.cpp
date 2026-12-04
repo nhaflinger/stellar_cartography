@@ -7,7 +7,7 @@ namespace sc {
 
 namespace {
 constexpr double kMaxPitch = 1.553;  // just short of the poles: keeps lookAt well-defined
-constexpr double kMinDistance = 1e-10;  // ~3 km: close enough to fly over a stellar surface
+constexpr double kMinDistance = 2e-13;  // ~6 km: close enough to orbit the smallest moons
 constexpr double kMaxDistance = 2e5;
 const DVec3 kUp{0, 0, 1};
 
@@ -236,6 +236,13 @@ void OrbitCamera::updateApproach(double dt) {
     }
 }
 
+void OrbitCamera::translate(const DVec3& d) {
+    current.target += d;
+    goal.target += d;
+    flight_.star += d;
+    flight_.eye0 += d;
+}
+
 void OrbitCamera::cancelFlight() {
     if (flight_.phase != Phase::None) flight_.phase = Phase::None;  // route then fades out
 }
@@ -388,8 +395,11 @@ View OrbitCamera::makeView(uint32_t width, uint32_t height, float pixelScale) co
     v.fovY = float(fovY);
     float aspect = height > 0 ? float(width) / float(height) : 1.0f;
     // No depth buffer: near/far only clip. Keep near tiny so close stars are not lost.
-    Mat4 proj = Mat4::perspective(float(fovY), aspect, 1e-13f, 1e7f);
+    Mat4 proj = Mat4::perspective(float(fovY), aspect, 1e-14f, 1e7f);
     Mat4 view = Mat4::lookAt(Vec3{0, 0, 0}, Vec3(forward()), Vec3(kUp));
+    v.forward = forward();
+    v.right = normalize(cross(v.forward, kUp));
+    v.up = cross(v.right, v.forward);
     v.viewProj = proj * view;
     return v;
 }

@@ -30,6 +30,9 @@ public:
     void pan(double right, double up);           // in units of the current distance
     void moveForward(double amount);             // along the view direction, keeps distance
     void jumpTo(const State& s) { goal = s; cancelFlight(); }
+    // Moves everything the camera holds (its target, goal and any reticle approach) by d: keeps
+    // the view riding along with a moving body. A route flight's path is not moved.
+    void translate(const DVec3& d);
 
     // Fly to a star along a drawn route: the route is plotted (the camera turns to look down it),
     // there is a pause, then the camera flies it like a ship: leaving along the current view,

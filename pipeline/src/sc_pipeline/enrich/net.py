@@ -4,6 +4,7 @@ Every download is written to data/raw/<source>/ first (via a .part file, so an i
 download is never mistaken for a complete one) and reused on later runs unless refetch=True.
 """
 
+import ssl
 import time
 import urllib.error
 import urllib.parse
@@ -13,6 +14,14 @@ from pathlib import Path
 from typing import Callable
 
 from .. import data_dir
+
+try:  # verify TLS against the operating system's trust store (it has roots, such as Sectigo
+    # R46 behind JPL's servers, that an older OpenSSL bundle may lack)
+    import truststore
+
+    _SSL_CONTEXT: ssl.SSLContext | None = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+except ImportError:
+    _SSL_CONTEXT = None
 
 USER_AGENT = "sc-pipeline/0.1 (stellar cartography data pipeline)"
 
@@ -43,12 +52,13 @@ def raw_dir(source: str) -> Path:
     return d
 
 
-def _read(req: urllib.request.Request, timeout: float) -> bytes:
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+def _read(req: urllib.request.Request, timeout: float, allow_html: bool = False) -> bytes:
+    with urllib.request.urlopen(req, timeout=timeout, context=_SSL_CONTEXT) as r:
         body = r.read()
-    # CDS answers an outage with an HTML page; never take that for data.
+    # CDS answers an outage with an HTML page; never take that for data (unless the data is a
+    # web page, as JPL's element tables are).
     head = body[:200].lstrip().lower()
-    if head.startswith(b"<!doctype html") or head.startswith(b"<html"):
+    if not allow_html and (head.startswith(b"<!doctype html") or head.startswith(b"<html")):
         raise ServiceError(f"{req.full_url[:80]}: got an HTML page instead of data (service down?)")
     return body
 
@@ -66,10 +76,10 @@ def _with_retries(fn: Callable[[], bytes], what: str, attempts: int = 3) -> byte
     raise ServiceError(f"{what}: {last}")
 
 
-def get(url: str, params: dict[str, str] | None = None, timeout: float = 900) -> bytes:
+def get(url: str, params: dict[str, str] | None = None, timeout: float = 900, allow_html: bool = False) -> bytes:
     full = url + ("?" + urllib.parse.urlencode(params) if params else "")
     req = urllib.request.Request(full, headers={"User-Agent": USER_AGENT})
-    return _with_retries(lambda: _read(req, timeout), full[:100])
+    return _with_retries(lambda: _read(req, timeout, allow_html), full[:100])
 
 
 def post_multipart(url: str, fields: dict[str, str], files: dict[str, tuple[str, bytes, str]],

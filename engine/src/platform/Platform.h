@@ -102,6 +102,10 @@ FontAtlas rasterizeFont(const std::string& family, float pixelSize, const std::v
 // Write 8-bit BGRA pixels as a PNG. Returns false on failure.
 bool writePNG(const std::string& path, uint32_t width, uint32_t height, const uint8_t* bgra, size_t bytesPerRow);
 
+// Decode an image file (JPEG, PNG, ...) to 8-bit BGRA, premultiplied alpha, sRGB values as stored.
+// Safe to call from any thread. Returns false on failure.
+bool loadImage(const std::string& path, uint32_t& width, uint32_t& height, std::vector<uint8_t>& bgra);
+
 // Scope for OS-managed temporaries (Objective-C autorelease pool on macOS; no-op elsewhere).
 class FrameScope {
 public:

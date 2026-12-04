@@ -5,6 +5,7 @@
 #include <set>
 
 #include "render/Photometry.h"
+#include "render/PlanetRenderer.h"
 #include "render/ResolvedStars.h"
 
 namespace sc {
@@ -51,6 +52,8 @@ void LabelLayer::layout(const View& view, const StarRenderSettings& stars, float
         DVec3 rel = DVec3(double(s.x), double(s.y), double(s.z)) - view.eye;
         float dist = float(length(rel));
         float flux = starFlux(s.absMag, dist, magRef, stars.exposure);
+        // A body drawn as a disk has handed its point's light over to the disk: label it as bright.
+        if (planets && planets->diskPixels(l.index) > 0) flux = std::max(flux, 10.0f);
         auto shown = opacity_.find(l.index);
         const bool wasShown = shown != opacity_.end() && shown->second > 0;
         if (flux < minFlux * (wasShown ? 0.6f : 1.0f)) continue;  // hysteresis on the threshold too
@@ -60,6 +63,7 @@ void LabelLayer::layout(const View& view, const StarRenderSettings& stars, float
         float nx = clip.x / clip.w, ny = clip.y / clip.w;
         if (nx < -1.02f || nx > 1.02f || ny < -1.02f || ny > 1.02f) continue;
         if (resolved && resolved->occludes(rel, l.index)) continue;  // behind a resolved star
+        if (planets && planets->occludes(rel, l.index)) continue;    // or a planet
 
         // Favour proper names, and stars near the centre of view (where the user is looking and
         // the orbit target sits), so the focus of attention is always named.
@@ -98,7 +102,8 @@ void LabelLayer::layout(const View& view, const StarRenderSettings& stars, float
         const float prev = it != opacity_.end() ? it->second : 0.0f;
         float w = text.measure(*c.text);
         // Glow radius grows with brightness; keep the label just outside the visible core.
-        float disk = resolved ? resolved->diskPixels(c.label->index) : 0.0f;
+        float disk = std::max(resolved ? resolved->diskPixels(c.label->index) : 0.0f,
+                              planets ? planets->diskPixels(c.label->index) : 0.0f);
         float x = c.sx + std::max({c.starRadius * 0.6f, 2.0f * view.pixelScale, disk}) + gap;
         float baseline = c.sy + (font.ascent - font.descent) * 0.5f;
         ScreenRect r{x - pad, baseline - font.ascent - pad, x + w + pad, baseline + font.descent + pad};

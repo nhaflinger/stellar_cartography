@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "ShaderShared.h"
+#include "render/PlanetRenderer.h"
 
 namespace sc {
 
@@ -123,16 +124,34 @@ StarRenderer::StarRenderer(rhi::Device& device, rhi::PixelFormat outputFormat) :
     });
 }
 
-void StarRenderer::setCatalog(const data::StarCatalog& catalog) {
-    starCount_ = static_cast<uint32_t>(catalog.stars.size());
+void StarRenderer::setCatalog(const data::StarCatalog& catalog, uint32_t movingFirst) {
+    const uint32_t total = static_cast<uint32_t>(catalog.stars.size());
+    fixedCount_ = std::min(total, movingFirst);
+    movingCount_ = total - fixedCount_;
     stars_.reset();
-    if (starCount_ == 0) return;
-    stars_ = device_.createBuffer({
-        .size = catalog.stars.size() * sizeof(data::StarRecord),
-        .memory = rhi::MemoryUsage::GpuOnly,
-        .initialData = catalog.stars.data(),
-        .debugName = "star records",
-    });
+    for (auto& b : movingRing_) b.reset();
+    moving_ = nullptr;
+    if (fixedCount_ > 0)
+        stars_ = device_.createBuffer({
+            .size = fixedCount_ * sizeof(data::StarRecord),
+            .memory = rhi::MemoryUsage::GpuOnly,
+            .initialData = catalog.stars.data(),
+            .debugName = "star records",
+        });
+    if (movingCount_ > 0) {
+        for (auto& b : movingRing_)
+            b = device_.createBuffer({.size = movingCount_ * sizeof(data::StarRecord),
+                                      .memory = rhi::MemoryUsage::CpuToGpu,
+                                      .debugName = "moving records"});
+        updateMoving(catalog);
+    }
+}
+
+void StarRenderer::updateMoving(const data::StarCatalog& catalog) {
+    if (movingCount_ == 0 || catalog.stars.size() != size_t(fixedCount_) + movingCount_) return;
+    moving_ = movingRing_[movingRingIndex_].get();
+    movingRingIndex_ = (movingRingIndex_ + 1) % movingRing_.size();
+    std::memcpy(moving_->mapped(), catalog.stars.data() + fixedCount_, movingCount_ * sizeof(data::StarRecord));
 }
 
 void StarRenderer::ensureHdrTarget(uint32_t width, uint32_t height) {
@@ -171,7 +190,15 @@ void StarRenderer::render(rhi::CommandList& cmd, const View& view, rhi::Texture*
         cmd.setBuffer(rhi::ShaderStage::Vertex, kStarBufRecords, stars_.get());
         cmd.setBytes(rhi::ShaderStage::Vertex, kStarBufUniforms, &u, sizeof u);
         cmd.setBytes(rhi::ShaderStage::Vertex, kStarBufSuppress, &sup, sizeof sup);
-        cmd.draw(rhi::PrimitiveTopology::Point, starCount_);
+        cmd.draw(rhi::PrimitiveTopology::Point, fixedCount_);
+    }
+    if (moving_) {  // second batch: vertex_id runs on from the fixed records, so it is still the catalogue index
+        u.recordBase = fixedCount_;
+        cmd.setPipeline(starPipeline_.get());
+        cmd.setBuffer(rhi::ShaderStage::Vertex, kStarBufRecords, moving_);
+        cmd.setBytes(rhi::ShaderStage::Vertex, kStarBufUniforms, &u, sizeof u);
+        cmd.setBytes(rhi::ShaderStage::Vertex, kStarBufSuppress, &sup, sizeof sup);
+        cmd.draw(rhi::PrimitiveTopology::Point, movingCount_, fixedCount_);
     }
     if (resolved && !resolved->instances().empty()) {
         const auto& inst = resolved->instances();
@@ -196,6 +223,7 @@ void StarRenderer::render(rhi::CommandList& cmd, const View& view, rhi::Texture*
         cmd.setTexture(rhi::ShaderStage::Fragment, 0, granulation_.get());
         cmd.draw(rhi::PrimitiveTopology::Triangle, 6, 0, uint32_t(inst.size()));
     }
+    if (planets) planets->draw(cmd, view);
     cmd.endRenderPass();
 
     bloom_.falloff = settings.bloomFalloff;

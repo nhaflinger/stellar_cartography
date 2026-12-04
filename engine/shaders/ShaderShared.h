@@ -18,6 +18,8 @@ enum StarBufferIndex { kStarBufRecords = 0, kStarBufUniforms = 1, kStarBufSuppre
 // Photometry.h, mirrored in Stars.metal): keeps the Sun seen from a few AU (~1e12 x a naked-eye
 // star) within half-float range and the glow on screen, while staying monotonic in flux.
 #define SC_STAR_KNEE 1000.0f
+#define SC_FLAG_BODY 64u           // data::StarFlag::Body
+#define SC_BODY_POINT_MAX 1.8f     // brightest a body's point is drawn (below the bloom threshold)
 struct StarSuppressList {
     unsigned int count;
     unsigned int _pad0, _pad1, _pad2;
@@ -35,7 +37,8 @@ struct StarUniforms {
     float pointSizeMax;     // pixels
     float fluxCutoff;       // stars fainter than this (after exposure) are culled
     float saturation;       // 1 = physical blackbody hue
-    float _pad0, _pad1;
+    unsigned int recordBase;  // index of the bound buffer's first record (vertex_id is the catalogue index)
+    float _pad1;
 };
 
 enum TextBufferIndex { kTextBufVertices = 0, kTextBufUniforms = 1 };
@@ -125,4 +128,32 @@ struct SurfaceUniforms {
     float time;        // seconds of viewing (unused by the surface; rotation is precomputed)
     float days;        // the date: days since J2000.0 (spots and prominences are listed per star by the CPU)
     float _pad0;
+};
+
+// ---- Solar System bodies (Planet.metal, render/PlanetRenderer) --------------------------------
+// One draw per body, far to near, premultiplied-alpha over the stars. Lengths are in the body's
+// radii, relative to the eye: full precision whatever the body's size or distance.
+#define SC_MAX_PLANETS 24
+enum PlanetFlags { kPlanetTexture = 1, kPlanetNight = 2, kPlanetClouds = 4, kPlanetRings = 8, kPlanetFullscreen = 16, kPlanetEllipsoid = 32 };
+enum PlanetBufferIndex { kPlanetBufInstance = 0, kPlanetBufUniforms = 1 };
+enum PlanetTextureIndex { kPlanetTexDay = 0, kPlanetTexNight = 1, kPlanetTexClouds = 2, kPlanetTexRing = 3 };
+
+struct PlanetInstance {
+    sc_float4 center;   // xyz: centre (radii, eye-relative); w: radius (parsecs), scales to clip space
+    sc_float4 sunDir;   // xyz: unit vector from the body to the Sun; w: display radiance of full sunlight
+    sc_float4 axisX;    // body-fixed axes in world (Galactic) coordinates: x (prime meridian)...
+    sc_float4 axisY;    // ...y (90 deg east)
+    sc_float4 axisZ;    // ...z (north pole); axisX.w: quad radius (radii); axisY.w: opacity; axisZ.w: flags
+    sc_float4 color;    // rgb: mean colour (linear) where there is no map; w: atmosphere strength
+    sc_float4 atmo;     // rgb: atmosphere rim colour (linear); w: halo thickness (radii)
+    sc_float4 ring;     // x, y: ring inner and outer radius (radii); z: night-lights strength
+    sc_float4 occluder; // xyz: the Sun's centre (radii, eye-relative); w: its radius (radii), 0 = none
+    sc_float4 shape;    // xyz: semi-axes along axisX, axisY, axisZ (radii) when kPlanetEllipsoid
+};
+
+struct PlanetUniforms {
+    sc_float4x4 viewProj;
+    sc_float4 rayCorner[4];  // world directions through the screen corners (full-screen draws): BL, BR, TL, TR
+    float pixelAngle;        // radians per pixel
+    float _pad0, _pad1, _pad2;
 };

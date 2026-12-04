@@ -12,14 +12,17 @@ set(SC_DEFAULT_DATA "${CMAKE_CURRENT_SOURCE_DIR}/../data/build/hyg41/stars.scst"
     CACHE FILEPATH "Star file loaded when --data is not given")
 
 add_executable(stellar
+    src/app/BodyDetails.cpp
     src/app/Hud.cpp
     src/app/PanelFormat.cpp
     src/app/Reticle.cpp
     src/app/StarDetails.cpp
+    src/app/SolarBodies.cpp
     src/app/SystemPanel.cpp
     src/app/StarSearch.cpp
     src/app/main.cpp
     src/data/Labels.cpp
+    src/data/SolarSystem.cpp
     src/data/StarExtras.cpp
     src/data/StarInfo.cpp
     src/data/StarCatalog.cpp
@@ -31,12 +34,17 @@ add_executable(stellar
     src/render/FlightPath.cpp
     src/render/FlightRibbon.cpp
     src/render/Picking.cpp
+    src/render/PlanetRenderer.cpp
     src/render/ResolvedStars.cpp
     src/render/StarRenderer.cpp
     src/render/TextRenderer.cpp
     src/rhi/RHIFactory.cpp
 )
 target_include_directories(stellar PRIVATE src shaders)
+
+# Prints the Solar System ephemeris for a date (tools/ephem_check.py compares it with JPL Horizons).
+add_executable(ephem_dump tools/ephem_dump.cpp src/data/SolarSystem.cpp)
+target_include_directories(ephem_dump PRIVATE src)
 target_compile_definitions(stellar PRIVATE SC_DEFAULT_DATA="${SC_DEFAULT_DATA}")
 target_compile_options(stellar PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
@@ -59,6 +67,7 @@ if(APPLE)
     set(SHADER_SOURCES
         ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Stars.metal
         ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Surface.metal
+        ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Planet.metal
         ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Ribbon.metal
         ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Text.metal
         ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Lines.metal

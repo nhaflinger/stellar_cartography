@@ -144,9 +144,18 @@ static int keyFor(NSEvent* e) {
 
 @interface SCDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @property(nonatomic, assign) bool* closeFlag;
+@property(nonatomic, assign) sc::platform::InputState* input;
 @end
 
 @implementation SCDelegate
+// Launch is finished (the menu bar is installed, the app can be activated): leave [NSApp run]
+// and return to the engine's own loop. The stop takes effect after the next event, so post one.
+- (void)applicationDidFinishLaunching:(NSNotification*)n {
+    [NSApp stop:nil];
+    NSEvent* e = [NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0
+                                   timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0];
+    [NSApp postEvent:e atStart:YES];
+}
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender {
     *_closeFlag = true;  // let the main loop shut down cleanly
     return NSTerminateCancel;
@@ -154,6 +163,10 @@ static int keyFor(NSEvent* e) {
 - (BOOL)windowShouldClose:(NSWindow*)sender {
     *_closeFlag = true;
     return NO;
+}
+// Focus left mid-drag: the button-up goes elsewhere, so let go of the buttons here.
+- (void)windowDidResignKey:(NSNotification*)n {
+    if (_input) _input->leftDown = _input->rightDown = false;
 }
 @end
 
@@ -167,9 +180,12 @@ public:
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         delegate_ = [SCDelegate new];
         delegate_.closeFlag = &closeRequested_;
+        delegate_.input = &input_;
         NSApp.delegate = delegate_;
         buildMenu(d.title);
-        [NSApp finishLaunching];
+        // Finish launching through AppKit's own run loop, once: a bare finishLaunching leaves an
+        // unbundled app half launched, and its menu bar and activation then come and go.
+        if (!NSRunningApplication.currentApplication.finishedLaunching) [NSApp run];
 
         NSRect rect = NSMakeRect(0, 0, d.width, d.height);
         NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
@@ -185,7 +201,12 @@ public:
         [window_ makeFirstResponder:view_];
         [window_ center];
         [window_ makeKeyAndOrderFront:nil];
+        // Come to the front even when launched from another app's terminal: the macOS 14 [NSApp
+        // activate] waits for that app to yield, which a terminal never does.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
         [NSApp activateIgnoringOtherApps:YES];
+#pragma clang diagnostic pop
         updateScale();
         if (d.fullscreen) toggleFullscreen();
     }
@@ -202,7 +223,6 @@ public:
                 [NSApp sendEvent:ev];
             }
         }
-        if (!window_.isKeyWindow) input_.leftDown = input_.rightDown = false;
         // A star chosen in the browser: hand the keyboard back to the main window.
         if (input_.browserActivated >= 0) [window_ makeKeyWindow];
         updateScale();

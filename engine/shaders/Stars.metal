@@ -24,7 +24,7 @@ vertex StarVertexOut starVertex(uint vid [[vertex_id]],
                                 const device StarRecord* stars [[buffer(kStarBufRecords)]],
                                 constant StarUniforms& u [[buffer(kStarBufUniforms)]],
                                 constant StarSuppressList& sup [[buffer(kStarBufSuppress)]]) {
-    StarRecord s = stars[vid];
+    StarRecord s = stars[vid - u.recordBase];
     StarVertexOut o;
 
     // (pos - high) is exact when the camera is near the star; then subtract the low part.
@@ -49,6 +49,9 @@ vertex StarVertexOut starVertex(uint vid [[vertex_id]],
     // Photometry.h).
     float size = u.pointSizeMin;
     float intensity = flux <= SC_STAR_KNEE ? flux : SC_STAR_KNEE * (1.0 + log(flux / SC_STAR_KNEE));
+    // Planets and moons shine by reflected light: however bright, their point stays under the
+    // bloom threshold, so they never glow like stars.
+    if (s.rgbFlags.a & SC_FLAG_BODY) intensity = min(intensity, SC_BODY_POINT_MAX);
 
     float3 c = srgbToLinear(float3(s.rgbFlags.rgb) / 255.0);
     float luma = dot(c, float3(0.2126, 0.7152, 0.0722));

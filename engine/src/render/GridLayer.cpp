@@ -105,7 +105,7 @@ void GridLayer::draw(const View& view, double scale, const data::StarCatalog& ca
     for (size_t k = 0; k < labelledStars.size(); ++k) {
         const uint32_t idx = labelledStars[k];
         const auto& s = catalog.stars[idx];
-        if (s.flags & data::StarFlag::Sun) continue;
+        if (s.flags & (data::StarFlag::Sun | data::StarFlag::Body)) continue;
         DVec3 p{s.x, s.y, s.z};
         DVec3 foot{s.x, s.y, 0.0};
         if (std::abs(s.z) < scale * 1e-3) continue;

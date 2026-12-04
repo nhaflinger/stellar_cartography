@@ -6,10 +6,12 @@ Writes, next to stars.scst (row keys are record indices in stars.scst; spec in d
   stars.simbad.tsv   SIMBAD name, object type, spectral type, RV, Teff/logg/[Fe/H], identifiers
   planets.tsv        known exoplanets and candidates (NASA Exoplanet Archive, TESS, exoplanet.eu)
   doubles.tsv        WDS pairs of each star's system, with ORB6 orbits where published
+  solar_system.tsv   the Sun's planets, dwarf planets, large minor bodies and major moons:
+                     orbital elements, physical data, orientation; image maps in textures/
 and records what was done under "enrichment" in manifest.json.
 
 SIMBAD runs first: the other stages match through its cross-identifiers (Gaia DR3, TIC, WDS).
-Downloads are cached in data/raw/{simbad,planets,wds}/; --refetch downloads again.
+Downloads are cached in data/raw/{simbad,planets,wds,solar}/; --refetch downloads again.
 """
 
 import json
@@ -19,11 +21,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from . import doubles, planets, simbad
+from . import doubles, planets, simbad, solar
 from .net import ServiceError
 from .records import load_records
 
-STAGES = ("simbad", "planets", "doubles")
+STAGES = ("simbad", "planets", "doubles", "solar")
 
 
 def write_tsv(df: pd.DataFrame, path: Path) -> None:
@@ -40,7 +42,8 @@ def write_tsv(df: pd.DataFrame, path: Path) -> None:
 
 
 INTEGER_COLUMNS = {"index", "nbref", "disc_year", "sys_stars", "sys_planets", "circumbinary", "first_obs",
-                   "last_obs", "nobs", "orbit_grade", "optical", "teff_k", "host_teff_k", "eq_temp_k"}
+                   "last_obs", "nobs", "orbit_grade", "optical", "teff_k", "host_teff_k", "eq_temp_k",
+                   "synchronous", "color_r", "color_g", "color_b"}
 
 
 def run(build_dir: Path, *, refetch: bool = False, only: list[str] | None = None, include_eu: bool = True) -> dict:
@@ -79,12 +82,18 @@ def run(build_dir: Path, *, refetch: bool = False, only: list[str] | None = None
             report["doubles"] = {"pairs": int(len(d)), "records": int(d["index"].nunique()) if len(d) else 0,
                                  "with_orbit": int(d["period_yr"].notna().sum()) if len(d) else 0}
 
+    if "solar" in stages:
+        print("Solar System")
+        ss, stats = solar.build(build_dir, refetch)
+        write_tsv(ss, build_dir / "solar_system.tsv")
+        report["solar"] = stats
+
     manifest_path = build_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
     enr = manifest.get("enrichment", {})
     enr.update({k: v for k, v in report.items()})
     enr["generated_utc"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    enr["attribution"] = [simbad.ATTRIBUTION, *planets.ATTRIBUTION, doubles.ATTRIBUTION]
+    enr["attribution"] = [simbad.ATTRIBUTION, *planets.ATTRIBUTION, doubles.ATTRIBUTION, *solar.ATTRIBUTION]
     manifest["enrichment"] = enr
     manifest_path.write_text(json.dumps(manifest, indent=2, default=_json_default))
     return report

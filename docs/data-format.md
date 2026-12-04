@@ -13,6 +13,8 @@ The pipeline writes one directory per build, e.g. `data/build/hyg41/`:
 | `stars.simbad.tsv` | *Enrichment:* SIMBAD names, object type, spectral type, RV, Teff/log g/[Fe/H], identifiers |
 | `planets.tsv` | *Enrichment:* known exoplanets and TESS candidates, with their host's record index |
 | `doubles.tsv` | *Enrichment:* double-star pairs of each star's system (WDS), with orbits (ORB6) |
+| `solar_system.tsv` | *Enrichment:* the Sun's planets, dwarf planets, large minor bodies and major moons |
+| `textures/` | *Enrichment:* global image maps of Solar System bodies |
 | `stars.parquet` | Full canonical table, including stars with no distance (tooling only) |
 | `preview_*.png` | Quick-look images |
 
@@ -83,12 +85,12 @@ UTF-8, tab-separated, one header row, one row per record in `stars.scst` order (
 
 ## Enrichment files
 
-Written by `sc-pipeline enrich` into an existing build. All three are optional for the engine. They share these conventions:
+Written by `sc-pipeline enrich` into an existing build. All of them are optional for the engine. They share these conventions:
 
 - UTF-8, tab-separated, one header row. An empty field means null.
-- `index` is the record index in `stars.scst`, so the files join to every other per-record file.
+- `index` is the record index in `stars.scst`, so the files join to every other per-record file (`solar_system.tsv` has no `index`: see below).
 - Unlike `stars.info.tsv`, the rows are **sparse**: only matched stars appear. A star can have several rows in `planets.tsv` and `doubles.tsv`. Rows are sorted by `index`.
-- Raw downloads are cached in `data/raw/{simbad,planets,wds}/`. `--refetch` downloads them again.
+- Raw downloads are cached in `data/raw/{simbad,planets,wds,solar}/`. `--refetch` downloads them again.
 - Sources and their required credit lines are listed under `enrichment.attribution` in `manifest.json`.
 - The engine (`engine/src/data/StarExtras.cpp`) finds columns by header name and ignores unknown ones, so new columns can be added without breaking it. Rows whose `index` is out of range are skipped; in `planets.tsv` they are kept with no host.
 
@@ -185,6 +187,47 @@ A record belongs to a Washington Double Star (WDS) system when SIMBAD lists a `W
 | `orbit_ref` | ORB6 reference code |
 
 AU values use one distance per system (its most luminous member's), so every member reports the same value for the same pair.
+
+### `solar_system.tsv`
+
+One row per body: 8 planets, the 5 dwarf planets, 3 large asteroids, 4 large trans-Neptunian objects and the 22 largest moons. The Sun itself is the HYG record "Sol" and has no row. Each row gives orbital elements that place the body on any date, physical parameters, orientation and appearance. The engine propagates the elements to the viewing date and converts the positions to the Galactic frame above.
+
+**Orbits.** Positions come from Keplerian elements that change linearly with time: element(t) = element + rate · (t − `epoch_jd`), with t a Julian date (TDB). Kepler's equation then gives the position in the reference plane (`frame`):
+
+- `ecliptic`: the mean ecliptic and equinox of J2000. Rotate by the obliquity ε = 23.43928° to the ICRF equator.
+- `laplace` and `equatorial`: a plane whose pole (ICRF) is `ref_pole_ra_deg`, `ref_pole_dec_deg`: a moon's local Laplace plane, or its planet's equator. The node is measured from the plane's ascending node on the ICRF equator, at RA = pole RA + 90°.
+
+Then convert from ICRS to Galactic with A_G′. The accuracies of the sources apply: planets to the ephemeris accuracy of JPL's Table 1 (arcminutes, 1800–2050); minor bodies from osculating elements, which drift slowly away from their epoch; moons from JPL's mean elements, with the plane, eccentricity, phase and mean motion refitted to JPL Horizons around 2026-01-01 (the moons' `epoch_jd`): within about 1° along the orbit for several years either side, except Mimas, whose resonance with Tethys makes it swing back and forth by tens of degrees over decades.
+
+| Column | Meaning |
+|---|---|
+| `id`, `name` | lower-case key and display name |
+| `kind` | `planet`, `dwarf planet`, `asteroid`, `trans-Neptunian object` or `moon` |
+| `parent` | the body it orbits: `sun`, or a planet's or dwarf planet's `id` |
+| `orbit_of` | `body`: the elements are the body's own orbit about `parent`. `barycentre`: they are the orbit of the barycentre of the body and its moons (Earth–Moon, Pluto–Charon). The body sits at the barycentre minus its moons' mass-weighted offsets |
+| `frame`, `ref_pole_ra_deg`, `ref_pole_dec_deg` | reference plane of the elements (above) |
+| `epoch_jd` | epoch of the elements, Julian date (TDB) |
+| `a_au`, `ecc`, `incl_deg`, `node_deg`, `peri_deg`, `mean_anom_deg` | semi-major axis (AU), eccentricity, inclination, longitude of the ascending node, argument of periapsis, mean anomaly, at the epoch |
+| `a_rate_au_d`, `ecc_rate_d`, `incl_rate_deg_d`, `node_rate_deg_d`, `peri_rate_deg_d` | rates of change per day |
+| `mean_motion_deg_d` | rate of the mean anomaly, degrees per day |
+| `radius_km`, `eq_radius_km` | mean and equatorial radius |
+| `shape_a_km`, `shape_b_km`, `shape_c_km` | triaxial semi-axes along the body's x (prime meridian), y and z (pole) axes, for a body drawn as an ellipsoid (Haumea, from the 2017 occultation); empty for a sphere |
+| `mass_kg` | mass (empty if unknown) |
+| `albedo`, `abs_mag` | geometric albedo; absolute magnitude H (planets: V(1,0)) |
+| `rot_period_h` | sidereal rotation period, hours; negative for retrograde rotation |
+| `pole_ra_deg`, `pole_dec_deg`, `w0_deg`, `w_rate_deg_d` | IAU rotation model (constant terms): north pole (ICRF) and prime meridian W = W0 + rate · (JD − 2451545.0). Haumea's is not IAU: the pole of its ring, with an unknown meridian |
+| `synchronous` | 1: a moon with no IAU model, which keeps one face to its planet |
+| `color_r`, `color_g`, `color_b` | mean colour (sRGB, 0–255): from the image map, or from published photometry |
+| `texture` | global image map in `textures/` (equirectangular, planetocentric east longitude −180° at the left edge, 0 at the centre); empty if no map exists |
+| `texture_synthetic` | 1: the map is illustrative, synthesized from Pluto's and Triton's terrain (below); 0: a real map |
+| `night_texture`, `cloud_texture` | Earth's city lights and clouds |
+| `ring_texture`, `ring_inner_km`, `ring_outer_km` | Saturn's rings: radial colour and opacity strip, inner to outer edge |
+| `atmo_r`, `atmo_g`, `atmo_b`, `atmo_strength` | atmosphere rim colour (linear RGB) and strength; empty if none |
+| `source` | where the row's data came from |
+
+Bodies without a real map are drawn in their mean colour, except the trans-Neptunian dwarf planets (Eris, Makemake, Haumea, Gonggong, Quaoar, Orcus, Sedna). No spacecraft has imaged them, and they are given illustrative maps (`texture_synthetic` = 1, labelled as such in the engine). Each one is mixed from Pluto's and Triton's real mosaics, the only bodies of the kind seen up close. Twelve copies, each turned by its own random rotation and bent by a little noise, are blended by a smooth noise mask, using only each mosaic's imaged, detailed parts. The mix is then tinted to the body's photometric mean colour, with a per-body contrast (Eris's frost is nearly uniform). The random numbers come from the body's name, so the maps are the same on every build (`enrich/solar_synth.py`). Other bodies without a map (the large asteroids Pallas and Hygiea, Proteus) stay in their mean colour.
+
+The planets' and the Moon's maps are Solar System Scope's 2k maps. The moons', dwarf planets' and asteroids' maps (`<id>_map.jpg`, at most 2048 × 1024) are made from the USGS Astrogeology and NASA/JPL mission mosaics (Voyager, Galileo, Cassini, New Horizons, Dawn, Viking): shifted to the longitude convention above, unimaged areas filled with the imaged surface's mean, and each band scaled so the area-weighted mean is the body's photometric mean colour (which tints the greyscale mosaics). Voyager saw only the southern hemispheres of Uranus's moons and of Triton, and New Horizons could not see Pluto's and Charon's far south (then in winter night); the rest is that flat mean. Titan has none: its surface maps are taken in the infrared, through haze the eye cannot see past.
 
 ## Planned (not yet implemented)
 

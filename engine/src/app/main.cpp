@@ -15,6 +15,8 @@
 
 #include "app/Hud.h"
 #include "app/Reticle.h"
+#include "app/BodyDetails.h"
+#include "app/SolarBodies.h"
 #include "app/StarDetails.h"
 #include "app/SystemPanel.h"
 #include "app/StarSearch.h"
@@ -27,6 +29,7 @@
 #include "render/Camera.h"
 #include "render/GridLayer.h"
 #include "render/LabelLayer.h"
+#include "render/PlanetRenderer.h"
 #include "render/FlightRibbon.h"
 #include "render/LineRenderer.h"
 #include "render/Picking.h"
@@ -59,6 +62,8 @@ struct Options {
     bool gotoSelected = false;   // and start next to it
     float clickX = -1, clickY = -1;  // testing: simulate a click here (points) on frame 3
     bool doubleClick = false;
+    float dragX = 0, dragY = 0;      // testing: --drag
+    bool dragShift = false;          // testing: --pan (a shift-drag)
     std::string flyTo;           // testing: fly to this star from the start view on frame 3
     bool routeTravel = false;    // start with the plotted-route travel style (T toggles)
     double dateDays = NAN;       // --date: days since J2000.0 (default: now)
@@ -100,6 +105,7 @@ std::vector<uint32_t> starsNear(const data::StarCatalog& cat, const DVec3& p, do
     for (uint32_t j = 0; j < cat.stars.size(); ++j) {
         if (j == except) continue;
         const auto& s = cat.stars[j];
+        if (s.flags & data::StarFlag::Body) continue;  // planets and moons are not companions
         double d = length(DVec3(double(s.x), double(s.y), double(s.z)) - p);
         if (d < radius) found.push_back({d, j});
     }
@@ -197,6 +203,10 @@ Options parseArgs(int argc, char** argv) {
             }
         }
         else if (a == "--goto") { o.select = next(); o.gotoSelected = true; }
+        else if (a == "--pan") { o.dragShift = true; }
+        else if (a == "--drag") {  // scripted left-button drag (points per frame) over frames 10-39
+            if (std::sscanf(next().c_str(), "%f,%f", &o.dragX, &o.dragY) != 2) { printUsage(); std::exit(2); }
+        }
         else if (a == "--double-click") { o.doubleClick = true; o.clickX = std::stof(next()); o.clickY = std::stof(next()); }
         else if (a == "--click") { o.clickX = std::stof(next()); o.clickY = std::stof(next()); }
         else if (a == "--no-vsync") o.vsync = false;
@@ -266,7 +276,26 @@ int run(const Options& opt) {
     if (const char* b = std::getenv("SC_BLOOM"))
         std::sscanf(b, "%f,%f,%f", &renderer.settings.bloomStrength, &renderer.settings.bloomFalloff,
                     &renderer.settings.bloomThreshold);
-    renderer.setCatalog(catalog);
+    const std::string buildDir = opt.dataPath.substr(0, opt.dataPath.find_last_of('/') + 1);
+    auto starInfo = data::loadStarInfo(buildDir + "stars.info.tsv");
+    if (starInfo.size() != catalog.stars.size()) {
+        if (!starInfo.empty()) std::fprintf(stderr, "warning: stars.info.tsv does not match the catalogue; ignored\n");
+        starInfo.clear();
+    }
+    // The date: now, or --date. Star surfaces evolve by it (spots, activity cycles, granules) and
+    // the Solar System's bodies are placed by it; it runs on in real time.
+    const double startDays = std::isnan(opt.dateDays)
+                                 ? std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count() / 86400.0 - 10957.5
+                                 : opt.dateDays;
+    // The Sun's planets, dwarf planets, minor bodies and moons (sc-pipeline enrich), appended to
+    // the catalogue after the stars.
+    data::SolarSystem solarSystem;
+    SolarBodies bodies;
+    if (solarSystem.load(buildDir)) {
+        bodies.attach(solarSystem, catalog, starInfo, data::kJ2000Jd + startDays);
+        std::printf("loaded %zu Solar System bodies\n", bodies.count());
+    }
+    renderer.setCatalog(catalog, bodies.empty() ? UINT32_MAX : bodies.first());
 
     std::vector<data::StarLabel> labels;
     std::string labelsPath = opt.dataPath.substr(0, opt.dataPath.find_last_of('/') + 1) + "labels.tsv";
@@ -275,17 +304,14 @@ int run(const Options& opt) {
     } catch (const std::exception& e) {
         std::fprintf(stderr, "warning: no labels (%s)\n", e.what());
     }
+    for (auto& l : bodies.labels()) labels.push_back(std::move(l));
     LabelLayer labelLayer(catalog, std::move(labels));
     std::printf("loaded %zu labels\n", labelLayer.labelCount());
-    auto starInfo = data::loadStarInfo(opt.dataPath.substr(0, opt.dataPath.find_last_of('/') + 1) + "stars.info.tsv");
-    if (starInfo.size() != catalog.stars.size()) {
-        if (!starInfo.empty()) std::fprintf(stderr, "warning: stars.info.tsv does not match the catalogue; ignored\n");
-        starInfo.clear();
-    }
     // Optional enrichment (sc-pipeline enrich): SIMBAD facts, planets, double stars.
     data::StarExtras extras;
     extras.load(opt.dataPath.substr(0, opt.dataPath.find_last_of('/') + 1), catalog.stars.size());
     StarDetailsPanel details(catalog);
+    BodyDetailsPanel bodyDetails;
     SystemPanel systemPanel;
     auto codepoints = labelLayer.codepoints();
     {
@@ -300,6 +326,8 @@ int run(const Options& opt) {
         }
         for (uint32_t cp : StarDetailsPanel::codepoints()) extra.insert(cp);
         for (uint32_t cp : SystemPanel::codepoints()) extra.insert(cp);
+        for (uint32_t cp : BodyDetailsPanel::codepoints()) extra.insert(cp);
+        for (const auto& b : solarSystem.bodies()) addAll(b.source);
         for (const auto& p : extras.planets()) {
             addAll(p.name);
             addAll(p.host);
@@ -317,6 +345,8 @@ int run(const Options& opt) {
     for (uint32_t cp : hudCodepoints()) codepoints.push_back(cp);
     TextRenderer text(*device, outputFormat, platform::rasterizeFont("", 12.5f * window->contentScale(), codepoints));
     LineRenderer lines(*device, outputFormat);
+    PlanetRenderer planets(*device, rhi::PixelFormat::RGBA16Float);
+    renderer.planets = &planets;
     FlightRibbon ribbon(*device, outputFormat);
     GridLayer grid;
 
@@ -331,6 +361,7 @@ int run(const Options& opt) {
     // RS CVn and T Tauri types, or a K/M dwarf with emission lines ("e", e.g. Proxima's M5.5Ve).
     resolved.active.assign(catalog.stars.size(), 0);
     for (uint32_t i = 0; i < catalog.stars.size(); ++i) {
+        if (bodies.isBody(i)) continue;
         const data::SimbadInfo* sb = extras.simbad(i);
         if (sb && (sb->otype == "BY*" || sb->otype == "Fl*" || sb->otype == "Er*" || sb->otype == "RS*" || sb->otype == "TT*")) {
             resolved.active[i] = 1;
@@ -347,21 +378,23 @@ int run(const Options& opt) {
     uint32_t selected = kNoStar;
     uint32_t lastApproach = kNoStar;  // destination of the last reticle approach
     uint32_t companionsFor = kNoStar;  // selection the companion list below was built for
+    uint32_t follow = kNoStar;         // a moving body the camera rides along with (travelled to)
     std::vector<uint32_t> companions;
+    auto starPos = [&](uint32_t i) {
+        if (bodies.isBody(i)) return bodies.positionPc(i);
+        const auto& s = catalog.stars[i];
+        return DVec3(double(s.x), double(s.y), double(s.z));
+    };
     if (!opt.select.empty()) {
         selected = findStar(starInfo, opt.select);
         if (selected == kNoStar) std::fprintf(stderr, "no star called '%s'\n", opt.select.c_str());
         else if (opt.gotoSelected) {
-            const auto& s = catalog.stars[selected];
-            camera.goal.target = DVec3(double(s.x), double(s.y), double(s.z));
-            camera.goal.distance = approachDistance(catalog, selected);
+            camera.goal.target = starPos(selected);
+            camera.goal.distance = opt.zoom > 0 ? opt.zoom : approachDistance(catalog, selected);
             camera.snap();
+            if (bodies.isBody(selected)) follow = selected;
         }
     }
-    auto starPos = [&](uint32_t i) {
-        const auto& s = catalog.stars[i];
-        return DVec3(double(s.x), double(s.y), double(s.z));
-    };
     // Star browser.
     const StarSearch starSearch(catalog, starInfo);
     std::vector<uint32_t> browserResults;  // star index per browser row
@@ -375,7 +408,8 @@ int run(const Options& opt) {
             const data::StarInfo* s = i < starInfo.size() ? &starInfo[i] : nullptr;
             double ly = length(starPos(i)) * 3.261563777;
             char dist[32] = "", mag[16] = "";
-            if (ly > 0) std::snprintf(dist, sizeof dist, ly < 100 ? "%.2f ly" : "%.0f ly", ly);
+            if (bodies.isBody(i)) std::snprintf(dist, sizeof dist, "%.2f AU", length(starPos(i)) / data::kAuPc);
+            else if (ly > 0) std::snprintf(dist, sizeof dist, ly < 100 ? "%.2f ly" : "%.0f ly", ly);
             if (s && !std::isnan(s->appMag)) std::snprintf(mag, sizeof mag, "%.2f", s->appMag);
             rows.push_back({s && !s->name.empty() ? s->name : starDisplayName(s, i), s ? s->designation : "",
                             s ? constellationName(s->constellation) : "", s ? s->spectralType : "", dist, mag});
@@ -403,6 +437,28 @@ int run(const Options& opt) {
     double approachStart = 0;  // distance to the star when the reticle approach began
     std::string regionName, regionDetail;  // the approach's first-stage readout
     auto flyToStar = [&](uint32_t i) {
+        follow = bodies.isBody(i) ? i : kNoStar;
+        if (bodies.isBody(i)) {
+            // A planet's system is its moons; a moon's, its planet's.
+            const data::Body& b = bodies.body(i);
+            const data::Body& sys = b.parent >= 0 ? solarSystem.body(size_t(b.parent)) : b;
+            std::vector<DVec3> members;
+            if (&sys != &b) members.push_back(starPos(bodies.recordOf(sys)));
+            for (int m : sys.moons)
+                if (bodies.recordOf(m) != i) members.push_back(starPos(bodies.recordOf(m)));
+            double extent = 0;
+            for (const DVec3& p : members) extent = std::max(extent, length(p - starPos(i)));
+            if (reticleTravel) {
+                approachStart = length(starPos(i) - camera.eye());
+                lastApproach = i;
+                regionName = sys.name + (sys.moons.empty() ? " vicinity" : " system");
+                regionDetail = sys.moons.empty() ? "" : std::to_string(sys.moons.size()) + (sys.moons.size() == 1 ? " moon" : " moons");
+                camera.approach(starPos(i), approachDistance(catalog, i), extent > 0 ? extent * 1.15 : 0.0);
+            } else {
+                camera.flyTo(starPos(i), approachDistance(catalog, i), members, bodies.radiusPc(i));
+            }
+            return;
+        }
         if (reticleTravel) {
             approachStart = length(starPos(i) - camera.eye());
             lastApproach = i;
@@ -454,6 +510,10 @@ int run(const Options& opt) {
         d.eye = v.eye;
         return d;
     };
+    auto bodyInput = [&](const View& v) { return BodyDetailsInput{selected, &bodies, v.eye}; };
+    auto detailsRegion = [&](const View& v) {
+        return bodies.isBody(selected) ? bodyDetails.region(text, v, bodyInput(v)) : details.region(text, v, detailsInput(v));
+    };
     auto systemInput = [&]() {
         SystemPanelInput d;
         d.index = selected;
@@ -465,10 +525,6 @@ int run(const Options& opt) {
     View lastView{};
     float lastGain = 0;
     double clockSeconds = 0;
-    // The date star surfaces evolve by (spots, activity cycles, granules): now, or --date.
-    const double startDays = std::isnan(opt.dateDays)
-                                 ? std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count() / 86400.0 - 10957.5
-                                 : opt.dateDays;
     double frameDt = 1.0 / 60.0;
     HudState hud;
     window->setHelp("Stellar Cartography — Controls", helpSections());
@@ -502,6 +558,13 @@ int run(const Options& opt) {
             simulated.clickY = opt.clickY;
             simulated.doubleClicked = opt.doubleClick;
         }
+        if ((opt.dragX != 0 || opt.dragY != 0) && frame >= 10 && frame < 40) {
+            simulated.leftDown = true;
+            simulated.shift = opt.dragShift;
+            simulated.dragSincePress = 100;
+            simulated.mouseDX = opt.dragX;
+            simulated.mouseDY = opt.dragY;
+        }
         for (const auto& [kf, key] : opt.keys)
             if (kf == frame) simulated.pressed[static_cast<unsigned char>(key)] = true;
         const auto& in = opt.frames > 0 ? simulated : window->input();
@@ -524,7 +587,7 @@ int run(const Options& opt) {
         if (in.down[Key::Up]) camera.orbit(0, 0.8 * dt);
         if (in.down[Key::Down]) camera.orbit(0, -0.8 * dt);
         for (char c : {'1', '2', '3', '4'})
-            if (in.pressed[c]) camera.jumpTo(presetView(c));
+            if (in.pressed[c]) camera.jumpTo(presetView(c)), follow = kNoStar;
         auto& s = renderer.settings;
         if (in.pressed['[']) s.exposure /= 1.5f;
         if (in.pressed[']']) s.exposure *= 1.5f;
@@ -547,12 +610,20 @@ int run(const Options& opt) {
             float px = in.clickX * lastView.pixelScale, py = in.clickY * lastView.pixelScale;
             bool onPanel = false;
             if (selected != kNoStar) {
-                for (ScreenRect r : {details.region(text, lastView, detailsInput(lastView)),
+                for (ScreenRect r : {detailsRegion(lastView),
                                      systemPanel.region(text, lastView, systemInput())})
                     onPanel |= px >= r.x0 && px <= r.x1 && py >= r.y0 && py <= r.y1;
             }
             if (!onPanel) {
-                uint32_t hit = pickStar(lastView, catalog, renderer.settings, lastGain, resolved, px, py);
+                uint32_t hit = kNoStar;
+                double hitDist = INFINITY;
+                for (const auto& e : planets.entries()) {  // a planet's disk first, nearest wins
+                    ScreenPoint p = projectToScreen(lastView, lastView.eye + e.rel);
+                    float r = std::max(e.diskPixels, 6.0f * lastView.pixelScale);
+                    if (p.visible && std::hypot(p.x - px, p.y - py) <= r && e.distancePc < hitDist)
+                        hit = e.record, hitDist = e.distancePc;
+                }
+                if (hit == kNoStar) hit = pickStar(lastView, catalog, renderer.settings, lastGain, resolved, px, py);
                 if (hit != kNoStar || !in.doubleClicked) selected = hit;
                 if (hit != kNoStar && in.doubleClicked) flyToStar(hit);
             }
@@ -588,8 +659,20 @@ int run(const Options& opt) {
             double off = length(camera.goal.target - DVec3(double(s.x), double(s.y), double(s.z)));
             if (off < e.radiusPc) camera.goal.distance = std::max(camera.goal.distance, off + 1.05 * e.radiusPc);
         }
+        // Bodies keep out of the camera too.
+        for (size_t k = 0; k < bodies.count(); ++k) {
+            const uint32_t rec = bodies.recordOf(int(k));
+            const double off = length(camera.goal.target - starPos(rec)), r = bodies.radiusPc(rec);
+            if (off < r) camera.goal.distance = std::max(camera.goal.distance, off + 1.05 * r);
+        }
         camera.update(dt);
         clockSeconds += dt;
+        // Place the Solar System on the date; the camera rides along with the body it went to.
+        if (!bodies.empty()) {
+            const DVec3 before = follow != kNoStar ? starPos(follow) : DVec3{};
+            bodies.update(data::kJ2000Jd + startDays + clockSeconds / 86400.0, camera.eye(), catalog);
+            if (follow != kNoStar) camera.translate(starPos(follow) - before);
+        }
         frameDt = dt;
 
         // ---- render ------------------------------------------------------------------
@@ -603,6 +686,8 @@ int run(const Options& opt) {
                         StarLightModel{renderer.settings.magReference + gain, renderer.settings.exposure,
                                        renderer.settings.pointSizeMin * view.pixelScale},
                         clockSeconds, startDays + clockSeconds / 86400.0);
+        planets.prepare(view, bodies, catalog);  // fades the bodies' points as their disks come in
+        renderer.updateMoving(catalog);
         lastView = view;
         lastGain = gain;
         if (frameLog && selected != kNoStar) {
@@ -633,11 +718,16 @@ int run(const Options& opt) {
             hud.refreshHz = opt.vsync && window->refreshInterval() > 0 ? float(1.0 / window->refreshInterval()) : 0.0f;
             labelLayer.blocked = hudRegions(text, view, hud);
             if (selected != kNoStar) {
-                labelLayer.blocked.push_back(details.region(text, view, detailsInput(view)));
+                labelLayer.blocked.push_back(detailsRegion(view));
                 if (ScreenRect r = systemPanel.region(text, view, systemInput()); r.x1 > r.x0)
                     labelLayer.blocked.push_back(r);
             }
             for (const auto& e : resolved.entries()) {  // keep labels off resolved disks
+                ScreenPoint p = projectToScreen(view, view.eye + e.rel, 1.0f);
+                float r = e.diskPixels * 0.92f;
+                if (e.diskPixels > 4.0f * view.pixelScale) labelLayer.blocked.push_back({p.x - r, p.y - r, p.x + r, p.y + r});
+            }
+            for (const auto& e : planets.entries()) {  // and off planets
                 ScreenPoint p = projectToScreen(view, view.eye + e.rel, 1.0f);
                 float r = e.diskPixels * 0.92f;
                 if (e.diskPixels > 4.0f * view.pixelScale) labelLayer.blocked.push_back({p.x - r, p.y - r, p.x + r, p.y + r});
@@ -671,7 +761,7 @@ int run(const Options& opt) {
                 // Label the selected star's companions, so e.g. Sirius B reads as a real object
                 // when the camera passes it (it is otherwise as bright as Sirius at close range).
                 if (companionsFor != selected) {
-                    companions = companionsOf(catalog, selected);
+                    companions = bodies.isBody(selected) ? std::vector<uint32_t>{} : companionsOf(catalog, selected);
                     companionsFor = selected;
                 }
                 labelCompanions(companions, selected);
@@ -690,10 +780,11 @@ int run(const Options& opt) {
                 reticleIn.regionDetail = regionDetail;
                 reticleIn.distancePc = length(ret.star - view.eye);
                 reticleIn.startDistancePc = approachStart;
-                reticleIn.diskPixels = dest != kNoStar ? resolved.diskPixels(dest) : 0.0f;
+                reticleIn.diskPixels = dest != kNoStar ? std::max(resolved.diskPixels(dest), planets.diskPixels(dest)) : 0.0f;
                 if (ScreenRect r = drawReticle(nullptr, text, view, reticleIn); r.x1 > r.x0) labelLayer.blocked.push_back(r);
             }
             labelLayer.resolved = &resolved;
+            labelLayer.planets = &planets;
             labelLayer.frameSeconds = frameDt;
             labelLayer.layout(view, renderer.settings, gain, text);
             lines.begin(view);
@@ -710,7 +801,7 @@ int run(const Options& opt) {
             std::vector<float> dropOpacity;
             for (size_t k = 0; k < labelLayer.placedStars().size(); ++k) {
                 uint32_t j = labelLayer.placedStars()[k];
-                if (resolved.diskPixels(j) > 4.0f * view.pixelScale) continue;
+                if (std::max(resolved.diskPixels(j), planets.diskPixels(j)) > 4.0f * view.pixelScale) continue;
                 dropStars.push_back(j);
                 dropOpacity.push_back(labelLayer.placedOpacity()[k]);
             }
@@ -721,8 +812,9 @@ int run(const Options& opt) {
             if (selected != kNoStar) {
                 if (ret.opacity <= 0 || length(starPos(selected) - ret.star) > 1e-9)  // the reticle replaces it
                     drawSelectionMarker(text, view, starPos(selected),
-                                    std::max(resolved.diskPixels(selected), 3.0f * view.pixelScale));
-                details.draw(text, view, detailsInput(view));
+                                    std::max({resolved.diskPixels(selected), planets.diskPixels(selected), 3.0f * view.pixelScale}));
+                if (bodies.isBody(selected)) bodyDetails.draw(text, view, bodyInput(view));
+                else details.draw(text, view, detailsInput(view));
                 systemPanel.draw(text, view, systemInput());
             }
             drawHud(text, view, hud);

@@ -191,6 +191,7 @@ void ResolvedStars::update(const View& view, const data::StarCatalog& cat, float
     // Linear scan: fine for Hipparcos-sized catalogs. Gaia-scale builds will query the octree.
     for (uint32_t i = 0; i < cat.stars.size(); ++i) {
         const auto& s = cat.stars[i];
+        if (s.flags & data::StarFlag::Body) continue;  // planets and moons are not stars
         double r = cat.physics[i].radiusRsun * data::kSolarRadiusPc;
         DVec3 rel = DVec3(double(s.x), double(s.y), double(s.z)) - view.eye;
         double d2 = dot(rel, rel);

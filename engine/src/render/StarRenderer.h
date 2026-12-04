@@ -33,8 +33,11 @@ class StarRenderer {
 public:
     StarRenderer(rhi::Device& device, rhi::PixelFormat outputFormat);
 
-    void setCatalog(const data::StarCatalog& catalog);
-    uint32_t starCount() const { return starCount_; }
+    // Records from movingFirst on (Solar System bodies) move: updateMoving() uploads them each
+    // frame. The rest are uploaded once.
+    void setCatalog(const data::StarCatalog& catalog, uint32_t movingFirst = UINT32_MAX);
+    void updateMoving(const data::StarCatalog& catalog);
+    uint32_t starCount() const { return fixedCount_; }
 
     // magReferenceOffset is added to settings.magReference (used for zoom-dependent auto gain).
     // resolved: stars currently drawn as disks (may be null). timeSeconds animates surfaces.
@@ -42,6 +45,8 @@ public:
                 const ResolvedStars* resolved = nullptr, float timeSeconds = 0.0f);
 
     StarRenderSettings settings;
+    // Solar System bodies, drawn over the stars in the same pass (may be null).
+    const class PlanetRenderer* planets = nullptr;
 
 private:
     void ensureHdrTarget(uint32_t width, uint32_t height);
@@ -55,8 +60,11 @@ private:
     size_t surfaceRingIndex_ = 0;
     Bloom bloom_;
     std::unique_ptr<rhi::Buffer> stars_;
+    std::array<std::unique_ptr<rhi::Buffer>, 3> movingRing_;  // per frame in flight
+    size_t movingRingIndex_ = 0;
+    rhi::Buffer* moving_ = nullptr;  // this frame's
+    uint32_t fixedCount_ = 0, movingCount_ = 0;
     std::unique_ptr<rhi::Texture> hdr_;
-    uint32_t starCount_ = 0;
 };
 
 }  // namespace sc

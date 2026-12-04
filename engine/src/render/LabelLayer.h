@@ -35,6 +35,7 @@ public:
     float minFlux = 0.12f;  // labels appear once a star is this bright on screen
     std::vector<ScreenRect> blocked;  // screen areas labels must avoid (HUD panels)
     const class ResolvedStars* resolved = nullptr;  // to place labels beside resolved disks
+    const class PlanetRenderer* planets = nullptr;  // likewise for planets and moons drawn as disks
     double frameSeconds = 1.0 / 60.0;                // set each frame: drives the fades
     double fadeSeconds = 0.3;
 
