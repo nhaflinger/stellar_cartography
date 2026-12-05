@@ -1,8 +1,8 @@
 #pragma once
 
-// Nearby nebulae as image cards (nebulae.tsv, textures/neb_*.png; docs/data-format.md): each
-// image at the nebula's distance and real size, facing the Sun, so it is exactly right from near
-// Earth. Its texels are surface brightness in the sky dome's units.
+// Nearby nebulae, and the Magellanic Clouds, as image cards (nebulae.tsv, textures/neb_*.png;
+// docs/data-format.md): each image at the object's distance and real size, facing the Sun, so it
+// is exactly right from near Earth. Its texels are surface brightness in the sky dome's units.
 
 #include <cmath>
 #include <string>
@@ -25,6 +25,9 @@ struct Nebula {
     // right and up (as seen from the Sun); normal: the unit direction from the Sun.
     DVec3 center, halfRight, halfUp, normal;
     float texelArcsec = 0;        // the image's resolution: arcseconds per pixel (0 if unknown)
+    // A galaxy (the Magellanic Clouds): far beyond travel, so C points the scope at it; it hides
+    // none of the glow behind it (the dome already holds only the Milky Way's level there).
+    bool galaxy = false;
 
     // Where a ray from eye along dir (unit) meets the card, as image coordinates u (right) and v
     // (down), 0..1 across the image; false if it misses the card's plane.
