@@ -30,7 +30,9 @@ constexpr uint32_t ShaderWrite = 1u << 2;
 }  // namespace TextureUsage
 
 enum class PrimitiveTopology { Point, Line, LineStrip, Triangle, TriangleStrip };
-enum class BlendMode { Opaque, Additive, Alpha, PremultipliedAlpha };
+// Occlude: premultiplied colour over what is there (dst * (1 - src alpha) + src), leaving the
+// target's alpha untouched (it may hold other data).
+enum class BlendMode { Opaque, Additive, Alpha, PremultipliedAlpha, Occlude };
 enum class LoadOp { Load, Clear, DontCare };
 enum class ShaderStage { Vertex, Fragment };
 

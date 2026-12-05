@@ -57,6 +57,7 @@ vertex StarVertexOut starVertex(uint vid [[vertex_id]],
     float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
     c = max(mix(float3(luma), c, u.saturation), 0.0);
     c /= max(max(c.r, c.g), max(c.b, 1e-4));
+    if (u.tint > 0.0) c = float3(0.2, 1.0, 0.35);
 
     o.position = u.viewProj * float4(rel, 1.0);
     o.pointSize = size;

@@ -19,8 +19,11 @@ struct HudState {
     bool dropLines = true;
     bool autoGain = true;
     bool bloom = true;
-    int skyDome = -1;  // the Milky Way's glow: 1 on, 0 off, -1 not in the build
+    int gaia = -1;     // -1 none, 0 off, 1 on, 2 tinted
+    int skyDome = -1;  // -1 none, 0 off, 1 as the eye sees it, 2 photographic
+    int nebulae = -1;  // nebula cards: 1 on, 0 off, -1 not in the build  // the Milky Way's glow: 1 on, 0 off, -1 not in the build
     float exposure = 1.0f;
+    float exposureBoost = 1.0f;  // > 1: exposing for a nebula
     float saturation = 1.0f;
     uint32_t starCount = 0;
     float fps = 0.0f;

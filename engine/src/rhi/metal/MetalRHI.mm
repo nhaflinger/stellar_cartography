@@ -270,6 +270,11 @@ public:
             if (d.blend == BlendMode::Additive) {
                 ca.sourceRGBBlendFactor = ca.sourceAlphaBlendFactor = MTLBlendFactorOne;
                 ca.destinationRGBBlendFactor = ca.destinationAlphaBlendFactor = MTLBlendFactorOne;
+            } else if (d.blend == BlendMode::Occlude) {
+                ca.sourceRGBBlendFactor = MTLBlendFactorOne;
+                ca.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+                ca.sourceAlphaBlendFactor = MTLBlendFactorZero;
+                ca.destinationAlphaBlendFactor = MTLBlendFactorOne;
             } else if (d.blend == BlendMode::PremultipliedAlpha) {
                 ca.sourceRGBBlendFactor = ca.sourceAlphaBlendFactor = MTLBlendFactorOne;
                 ca.destinationRGBBlendFactor = ca.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;

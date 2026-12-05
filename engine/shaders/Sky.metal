@@ -27,7 +27,12 @@ fragment half4 skyFragment(float4 pos [[position]], constant SkyUniforms& u [[bu
     const float u2 = fract(l + 0.5);
     const float2 dx = float2(abs(dfdx(tc.x)) < abs(dfdx(u2)) ? dfdx(tc.x) : dfdx(u2), dfdx(tc.y));
     const float2 dy = float2(abs(dfdy(tc.x)) < abs(dfdy(u2)) ? dfdy(tc.x) : dfdy(u2), dfdy(tc.y));
-    float3 col = float3(dome.sample(kDome, tc, gradient2d(dx, dy)).rgb);
+    const float4 t = float4(dome.sample(kDome, tc, gradient2d(dx, dy)));
+    float3 col = t.rgb + t.a * u.emission.rgb * u.emission.w;  // faint stars + glowing hydrogen
+    // The photographic look: a contrast stretch on brightness (hue kept), then the gain.
+    const float L = max(max(col.r, col.g), col.b);
+    if (u.contrast != 1.0 && L > 0.0) col *= pow(L / u.contrastRef, u.contrast - 1.0);
+    col *= u.gain;
 
     const float peak = max(max(col.r, col.g), col.b);
     const float luma = dot(col, float3(0.2126, 0.7152, 0.0722));

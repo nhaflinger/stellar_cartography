@@ -33,6 +33,7 @@ void LabelLayer::layout(const View& view, const StarRenderSettings& stars, float
                         TextRenderer& text) {
     placed_.clear();
     placedOpacity_.clear();
+    drawn_.clear();
     if (mode == LabelMode::Off || view.width == 0 || view.height == 0) {
         opacity_.clear();
         return;
@@ -121,6 +122,7 @@ void LabelLayer::layout(const View& view, const StarRenderSettings& stars, float
         next[c.label->index] = opacity;
         if (std::any_of(blocked.begin(), blocked.end(), [&](const ScreenRect& b) { return b.overlaps(r); })) continue;
         draw(c, x, baseline, opacity);
+        drawn_.push_back(r);
     }
     // Labels that lost their slot fade out where they are, unless a placed label now covers them.
     for (const Fading& f : fading) {
@@ -130,6 +132,7 @@ void LabelLayer::layout(const View& view, const StarRenderSettings& stars, float
         next[f.c->label->index] = opacity;
         if (std::any_of(blocked.begin(), blocked.end(), [&](const ScreenRect& b) { return b.overlaps(f.r); })) continue;
         draw(*f.c, f.x, f.baseline, opacity);
+        drawn_.push_back(f.r);
     }
     opacity_ = std::move(next);
 }

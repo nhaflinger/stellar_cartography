@@ -6,6 +6,7 @@
 #include <optional>
 #include <cctype>
 #include <cstdio>
+#include <fstream>
 #include <cstdlib>
 #include <exception>
 #include <functional>
@@ -16,6 +17,7 @@
 #include "app/Hud.h"
 #include "app/Reticle.h"
 #include "app/BodyDetails.h"
+#include "app/NebulaDetails.h"
 #include "app/SolarBodies.h"
 #include "app/StarDetails.h"
 #include "app/SystemPanel.h"
@@ -24,7 +26,9 @@
 #include "data/ExoPlanets.h"
 #include "data/Labels.h"
 #include "data/StarCatalog.h"
+#include "data/Nebulae.h"
 #include "data/SkyDome.h"
+#include "data/SkyLabels.h"
 #include "data/StarExtras.h"
 #include "data/StarInfo.h"
 #include "platform/Platform.h"
@@ -49,7 +53,10 @@ namespace Key = platform::Key;
 
 namespace {
 
-constexpr float kClickSlop = 4.0f;  // points of movement before a left press becomes a drag
+constexpr float kClickSlop = 4.0f;
+// Exposing for a nebula: its brightest texel's light after exposure (into the tone curve's
+// shoulder, near white).
+constexpr float kNebulaWhite = 1.6f;  // points of movement before a left press becomes a drag
 
 struct Options {
     std::string dataPath = SC_DEFAULT_DATA;
@@ -60,13 +67,16 @@ struct Options {
     bool showHelp = false;
     std::string startView = "sol";
     double zoom = 0;             // testing: start at this distance (pc) from the view's target
+    double lookL = NAN, lookB = NAN;  // testing: look toward Galactic longitude, latitude (degrees)
+    double targetX = NAN, targetY = NAN, targetZ = NAN;  // testing: orbit this point (parsecs)
     std::string select;          // star to select at startup (name, designation or "HIP n")
     bool gotoSelected = false;   // and start next to it
     float clickX = -1, clickY = -1;  // testing: simulate a click here (points) on frame 3
     bool doubleClick = false;
     float dragX = 0, dragY = 0;      // testing: --drag
     bool dragShift = false;          // testing: --pan (a shift-drag)
-    std::string flyTo;           // testing: fly to this star from the start view on frame 3
+    std::string flyTo;           // testing: fly to this star (or point the scope at this nebula) on frame 3
+    double magnify = 0;          // testing: then set the scope's magnification (frame 4)
     bool routeTravel = false;    // start with the plotted-route travel style (T toggles)
     double dateDays = NAN;       // --date: days since J2000.0 (default: now)
     std::string find;            // testing: run a star-browser search (results logged with SC_FRAME_LOG)
@@ -89,6 +99,31 @@ uint32_t findStar(const std::vector<data::StarInfo>& info, const std::string& na
             return i;
     }
     return kNoStar;
+}
+
+// Index of the nebula called name (its name, id or one of its aliases), or -1.
+// Lower case, without spaces: "NGC 7293" and "ngc7293" are the same name.
+std::string nameKey(const std::string& s) {
+    std::string out;
+    for (char c : s)
+        if (c != ' ') out += char(std::tolower(static_cast<unsigned char>(c)));
+    return out;
+}
+
+int findNebula(const data::Nebulae& nebulae, const std::string& name) {
+    const std::string want = nameKey(name);
+    for (size_t k = 0; k < nebulae.all().size(); ++k) {
+        const data::Nebula& n = nebulae.all()[k];
+        if (nameKey(n.name) == want || nameKey(n.id) == want) return int(k);
+        for (size_t p = 0; p <= n.aliases.size();) {
+            size_t e = n.aliases.find(',', p);
+            if (e == std::string::npos) e = n.aliases.size();
+            const std::string a = nameKey(n.aliases.substr(p, e - p));
+            if (!a.empty() && a == want) return int(k);
+            p = e + 1;
+        }
+    }
+    return -1;
 }
 
 std::string withCommasSimple(size_t n) {
@@ -180,8 +215,11 @@ Options parseArgs(int argc, char** argv) {
         else if (a == "--frames") o.frames = std::stoi(next());
         else if (a == "--view") o.startView = next();
         else if (a == "--zoom") o.zoom = std::stod(next());
+        else if (a == "--look") { std::sscanf(next().c_str(), "%lf,%lf", &o.lookL, &o.lookB); }
+        else if (a == "--target") { std::sscanf(next().c_str(), "%lf,%lf,%lf", &o.targetX, &o.targetY, &o.targetZ); }
         else if (a == "--select") o.select = next();
         else if (a == "--fly") { o.flyTo = next(); }
+        else if (a == "--magnify") { o.magnify = std::stod(next()); }
         else if (a == "--travel") {
             std::string v = next();
             if (v != "route" && v != "reticle") { printUsage(); std::exit(2); }
@@ -220,6 +258,42 @@ Options parseArgs(int argc, char** argv) {
     return o;
 }
 
+// Names of the sky's features that are not stars (galaxies, large nebulae, remnants, dark clouds),
+// at their direction on the sky dome's sphere (as the renderer places it, so a name stays on its
+// glow): a feature is named once it spans kMinPx on screen, a galaxy always. The name moves within
+// the feature to keep clear of names already drawn (taken), else is left out, and adds its own.
+void drawSkyLabels(TextRenderer& text, const View& view, const data::SkyLabels& features, float skyRadiusPc,
+                   std::vector<ScreenRect>& taken) {
+    const Rgba8 kGalaxy{232, 214, 170, 235}, kOther{196, 186, 222, 215};
+    const float kMinPx = 25.0f * view.pixelScale;
+    const double radius = std::max(double(skyRadiusPc), 3.0 * length(view.eye));
+    const double pxPerRad = 0.5 * view.height / std::tan(0.5 * view.fovY);
+    for (const data::SkyFeature& f : features.all()) {
+        const float sizePx = float(f.sizeDeg * kPi / 180.0 * pxPerRad);
+        if (!f.always && sizePx < kMinPx) continue;
+        // On the dome's sphere around the Sun, seen from the eye.
+        const ScreenPoint c = projectToScreen(view, f.direction * radius, 1.0f);
+        if (!c.visible) continue;
+        // At the centre if that is free, else a line lower or higher, within the feature's extent
+        // (two lines at least, so a small galaxy behind a planet's name still gets its own).
+        const float w = text.measure(f.name), x = c.x - 0.5f * w;
+        const float line = text.font().ascent + text.font().descent;
+        const float reach = std::max(0.4f * sizePx, 2.0f * line);
+        for (float step = 0.0f; step <= reach; step += line) {
+            bool placed = false;
+            for (float y : {c.y + step, c.y - step}) {
+                const ScreenRect r{x, y - text.font().ascent, x + w, y + text.font().descent};
+                if (std::any_of(taken.begin(), taken.end(), [&](const ScreenRect& b) { return b.overlaps(r); })) continue;
+                text.addText(f.name, x, y, f.kind == "galaxy" ? kGalaxy : kOther);
+                taken.push_back(r);
+                placed = true;
+                break;
+            }
+            if (placed) break;
+        }
+    }
+}
+
 OrbitCamera::State presetView(char which) {
     OrbitCamera::State s;
     switch (which) {
@@ -229,6 +303,41 @@ OrbitCamera::State presetView(char which) {
         default: break;                                                         // Sol, 12 pc out
     }
     return s;
+}
+
+// Nebulae's names, at their cards; and the image's credit under a card that fills much of the
+// view (the observatories' licences ask for a visible credit).
+// Returns each drawn name's rectangle and nebula index: clicking a name selects the nebula.
+std::vector<std::pair<ScreenRect, int>> drawNebulaLabels(TextRenderer& text, const View& view, const data::Nebulae& nebulae,
+                                                         const std::vector<ScreenRect>& blocked) {
+    std::vector<std::pair<ScreenRect, int>> names;
+    auto clear = [&](const std::string& s, float x, float y) {
+        const ScreenRect r{x, y - text.font().ascent, x + text.measure(s), y + text.font().descent};
+        return std::none_of(blocked.begin(), blocked.end(), [&](const ScreenRect& b) { return b.overlaps(r); });
+    };
+    const Rgba8 kName{236, 172, 212, 255}, kCredit{180, 160, 190, 220};
+    for (const data::Nebula& n : nebulae.all()) {
+        if (StarRenderer::nebulaFade(n, view.eye) < 0.3f) continue;
+        const ScreenPoint c = projectToScreen(view, n.center, 0.1f);
+        if (!c.visible) continue;
+        const double d = length(n.center - view.eye);
+        const float halfPx = float(length(n.halfUp) / d / std::tan(0.5 * view.fovY) * 0.5 * view.height);
+        const float gap = 6.0f * view.pixelScale;
+        const float y = halfPx < 40.0f * view.pixelScale ? c.y + halfPx + gap + 12.0f * view.pixelScale
+                                                          : std::max(c.y - halfPx * 0.8f, 80.0f * view.pixelScale);
+        const float x = c.x - 0.5f * text.measure(n.name);
+        if (clear(n.name, x, y)) {
+            text.addText(n.name, x, y, kName);
+            names.push_back({ScreenRect{x, y - text.font().ascent, x + text.measure(n.name), y + text.font().descent},
+                             int(&n - nebulae.all().data())});
+        }
+        if (halfPx > 0.15f * float(view.height)) {
+            const std::string credit = "Image: " + n.credit;
+            const float yc = std::min(c.y + halfPx * 0.8f, float(view.height) - 70.0f * view.pixelScale);
+            if (clear(credit, c.x - 0.5f * text.measure(credit), yc)) text.addText(credit, c.x - 0.5f * text.measure(credit), yc, kCredit);
+        }
+    }
+    return names;
 }
 
 // Brighten faint stars as the camera pulls back, so large regions stay readable.
@@ -274,6 +383,15 @@ int run(const Options& opt) {
                                               .vsync = opt.vsync});
 
     StarRenderer renderer(*device, outputFormat);
+    // SC_EMISSION=strength scales the dome's hydrogen glow, for tuning.
+    if (const char* e = std::getenv("SC_EMISSION")) renderer.settings.emissionStrength = std::strtof(e, nullptr);
+    // SC_SKY_PHOTO="gain,contrast,ref" tunes the Milky Way's photographic look.
+    if (const char* e = std::getenv("SC_SKY_PHOTO"))
+        std::sscanf(e, "%f,%f,%f", &renderer.settings.skyPhotoGain, &renderer.settings.skyPhotoContrast, &renderer.settings.skyPhotoRef);
+    // SC_NEBULA=strength scales the nebula cards, for tuning.
+    if (const char* e = std::getenv("SC_NEBULA")) renderer.settings.nebulaStrength = std::strtof(e, nullptr);
+    // SC_NEBULA_OCCLUSION=0..1: how much of the glow behind a nebula it hides, for tuning.
+    if (const char* e = std::getenv("SC_NEBULA_OCCLUSION")) renderer.settings.nebulaOcclusion = std::strtof(e, nullptr);
     // SC_BLOOM="strength,falloff,threshold" overrides the glow for tuning.
     if (const char* b = std::getenv("SC_BLOOM"))
         std::sscanf(b, "%f,%f,%f", &renderer.settings.bloomStrength, &renderer.settings.bloomFalloff,
@@ -307,6 +425,27 @@ int run(const Options& opt) {
         }
     }
     renderer.setCatalog(catalog, bodies.empty() ? UINT32_MAX : bodies.first());
+    data::SkyLabels skyLabels;
+    if (skyLabels.load(buildDir)) std::printf("sky features: %zu\n", skyLabels.all().size());
+    data::Nebulae nebulae;  // outlives the renderer's use of it
+    if (nebulae.load(buildDir)) {
+        renderer.setNebulae(nebulae, buildDir);
+        std::printf("nebulae: %zu\n", nebulae.all().size());
+    }
+    // Gaia's stars that the catalogue lacks, as points (sc-pipeline enrich --only gaia).
+    if (std::ifstream(buildDir + "gaia_stars.scst")) {
+        try {
+            const auto field = data::loadStarCatalog(buildDir + "gaia_stars.scst");
+            renderer.setFieldStars(field);
+            std::printf("loaded %zu Gaia stars as points\n", field.stars.size());
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "warning: %s\n", e.what());
+        }
+    }
+    // SC_GAIA_TINT=1 starts with them tinted green (K cycles on / tinted / off).
+    if (const char* e = std::getenv("SC_GAIA_TINT")) renderer.settings.fieldTint = std::atoi(e) != 0;
+    // SC_GAIA=0 starts with them hidden.
+    if (const char* e = std::getenv("SC_GAIA")) renderer.settings.fieldStars = std::atoi(e) != 0;
     if (data::SkyDome dome; dome.load(buildDir + "sky_dome.scsk")) {
         renderer.setSkyDome(dome);
         std::printf("sky dome: %ux%u (stars fainter than G = %.1f)\n", dome.width, dome.height, double(dome.magMin));
@@ -324,6 +463,7 @@ int run(const Options& opt) {
     std::printf("loaded %zu labels\n", labelLayer.labelCount());
     StarDetailsPanel details(catalog);
     BodyDetailsPanel bodyDetails;
+    NebulaDetailsPanel nebulaDetails;
     SystemPanel systemPanel;
     auto codepoints = labelLayer.codepoints();
     {
@@ -339,6 +479,10 @@ int run(const Options& opt) {
         for (uint32_t cp : StarDetailsPanel::codepoints()) extra.insert(cp);
         for (uint32_t cp : SystemPanel::codepoints()) extra.insert(cp);
         for (uint32_t cp : BodyDetailsPanel::codepoints()) extra.insert(cp);
+        for (uint32_t cp : NebulaDetailsPanel::codepoints()) extra.insert(cp);
+        for (const auto& n : nebulae.all())
+            for (const std::string* str : {&n.name, &n.aliases, &n.kind, &n.credit, &n.licence, &n.distRef, &n.description})
+                addAll(*str);
         for (const auto& b : solarSystem.bodies()) addAll(b.source);
         for (const auto& p : extras.planets()) {
             addAll(p.name);
@@ -366,6 +510,11 @@ int run(const Options& opt) {
     camera.goal = presetView(opt.startView == "local" ? '2' : opt.startView == "top" ? '3'
                              : opt.startView == "sun"   ? '4' : '1');
     if (opt.zoom > 0) camera.goal.distance = opt.zoom;  // testing
+    if (!std::isnan(opt.targetZ)) camera.goal.target = {opt.targetX, opt.targetY, opt.targetZ};  // testing
+    if (!std::isnan(opt.lookL)) {  // testing: look from the target toward (l, b)
+        camera.goal.yaw = (opt.lookL + 180.0) * kPi / 180.0;
+        camera.goal.pitch = -opt.lookB * kPi / 180.0;
+    }
     camera.snap();
     bool autoGainOn = true;
     ResolvedStars resolved;
@@ -388,6 +537,7 @@ int run(const Options& opt) {
     if (std::getenv("SC_FRAME_LOG"))
         std::fprintf(stderr, "active stars: %zu\n", size_t(std::count(resolved.active.begin(), resolved.active.end(), 1)));
     uint32_t selected = kNoStar;
+    int selectedNebula = -1;  // a nebula, selected instead of a star (never both)
     uint32_t lastApproach = kNoStar;  // destination of the last reticle approach
     uint32_t companionsFor = kNoStar;  // selection the companion list below was built for
     uint32_t follow = kNoStar;         // a moving body the camera rides along with (travelled to)
@@ -399,7 +549,8 @@ int run(const Options& opt) {
     };
     if (!opt.select.empty()) {
         selected = findStar(starInfo, opt.select);
-        if (selected == kNoStar) std::fprintf(stderr, "no star called '%s'\n", opt.select.c_str());
+        if (selected == kNoStar) selectedNebula = findNebula(nebulae, opt.select);
+        if (selected == kNoStar && selectedNebula < 0) std::fprintf(stderr, "no star or nebula called '%s'\n", opt.select.c_str());
         else if (opt.gotoSelected) {
             camera.goal.target = starPos(selected);
             camera.goal.distance = opt.zoom > 0 ? opt.zoom : approachDistance(catalog, selected);
@@ -409,14 +560,50 @@ int run(const Options& opt) {
     }
     // Star browser.
     const StarSearch starSearch(catalog, starInfo);
-    std::vector<uint32_t> browserResults;  // star index per browser row
-    window->setBrowserColumns("Find a Star", {"Name", "Designation", "Constellation", "Type", ">Distance", ">Mag"});
+    struct BrowserRow {
+        uint32_t star = kNoStar;
+        int nebula = -1;
+    };
+    std::vector<BrowserRow> browserResults;  // what each browser row is
+    window->setBrowserColumns("Find a Star or Nebula", {"Name", "Designation", "Constellation", "Type", ">Distance", ">Mag"});
     auto showBrowserResults = [&](const std::string& query) {
         constexpr size_t kMaxRows = 500;
         size_t total = 0;
-        browserResults = starSearch.find(query, kMaxRows, &total);
+        browserResults.clear();
         std::vector<std::vector<std::string>> rows;
-        for (uint32_t i : browserResults) {
+        // Nebulae first (there are few, and their names are what is being looked for): by name,
+        // id or alias.
+        {
+            std::string p = nameKey(query);
+            if (!p.empty() && p.find_first_of("*?") == std::string::npos) p = "*" + p + "*";
+            for (size_t k = 0; !p.empty() && k < nebulae.all().size(); ++k) {
+                const data::Nebula& n = nebulae.all()[k];
+                std::vector<std::string> keys{nameKey(n.name), nameKey(n.id), nameKey(n.kind)};
+                for (size_t a = 0; a <= n.aliases.size();) {
+                    size_t e = n.aliases.find(',', a);
+                    if (e == std::string::npos) e = n.aliases.size();
+                    keys.push_back(nameKey(n.aliases.substr(a, e - a)));
+                    a = e + 1;
+                }
+                if (std::none_of(keys.begin(), keys.end(), [&](const std::string& key) { return StarSearch::globMatch(p, key); }))
+                    continue;
+                browserResults.push_back({kNoStar, int(k)});
+                const double ly = n.distPc * 3.261563777;
+                char dist[32], mag[16] = "";
+                std::snprintf(dist, sizeof dist, "%.0f ly", ly);
+                if (n.vmag > 0) std::snprintf(mag, sizeof mag, "%.1f", double(n.vmag));
+                std::string aliases = n.aliases;
+                for (size_t c = 0; (c = aliases.find(',', c)) != std::string::npos; c += 2) aliases.replace(c, 1, ", ");
+                rows.push_back({n.name, aliases, "", n.kind, dist, mag});
+                ++total;
+            }
+        }
+        size_t starTotal = 0;
+        for (uint32_t i : starSearch.find(query, kMaxRows - rows.size(), &starTotal)) browserResults.push_back({i, -1});
+        total += starTotal;
+        for (const BrowserRow& r : browserResults) {
+            if (r.star == kNoStar) continue;
+            const uint32_t i = r.star;
             const data::StarInfo* s = i < starInfo.size() ? &starInfo[i] : nullptr;
             double ly = length(starPos(i)) * 3.261563777;
             char dist[32] = "", mag[16] = "";
@@ -533,6 +720,32 @@ int run(const Options& opt) {
         }
         camera.flyTo(starPos(i), approachDistance(catalog, i), landmarks, radius, flyby ? &*flyby : nullptr);
     };
+    // C or a double-click on a nebula: travel to it along Earth's line of sight (its image is
+    // right only along that line), stopping where it fills most of the view, and hold the view on
+    // that line: scrolling (or W / S) moves closer or farther, from a quarter of that distance out
+    // to Earth; Esc frees the camera. Always the reticle approach (a route would leave the line).
+    View lastView{};
+    std::vector<std::pair<ScreenRect, int>> nebulaNames;  // last frame's nebula names on screen (clickable)
+    auto goToNebula = [&](int k) {
+        const data::Nebula& n = nebulae.all()[size_t(k)];
+        const double aspect = lastView.height > 0 ? double(lastView.width) / double(lastView.height) : 16.0 / 9.0;
+        const double half = std::max(length(n.halfUp), length(n.halfRight) / aspect);
+        const double fit = half / std::tan(0.5 * OrbitCamera::kNormalFov);
+        follow = kNoStar;
+        approachStart = length(n.center - camera.eye());
+        lastApproach = kNoStar;
+        regionName = n.name;
+        regionDetail = n.kind;
+        camera.approachOnAxis(n.center, fit, n.normal, 0.25 * fit, std::max(fit, 0.999 * length(n.center)));
+    };
+    auto selectStar = [&](uint32_t i) {
+        selected = i;
+        selectedNebula = -1;
+    };
+    auto selectNebula = [&](int k) {
+        selected = kNoStar;
+        selectedNebula = k;
+    };
     auto detailsInput = [&](const View& v) {
         StarDetailsInput d;
         d.index = selected;
@@ -555,7 +768,6 @@ int run(const Options& opt) {
         d.extras = &extras;
         return d;
     };
-    View lastView{};
     float lastGain = 0;
     double clockSeconds = 0;
     double frameDt = 1.0 / 60.0;
@@ -605,20 +817,39 @@ int run(const Options& opt) {
         // trackpad wobble slightly, and must not nudge the camera.
         bool leftDrag = in.leftDown && in.dragSincePress > kClickSlop;
         bool panDrag = in.rightDown || (leftDrag && in.shift);
-        if (panDrag) camera.pan(-in.mouseDX * 0.0015, in.mouseDY * 0.0015);
-        else if (leftDrag) camera.orbit(-in.mouseDX * 0.005, in.mouseDY * 0.005);
-        if (in.scrollY != 0) camera.zoom(std::exp(-in.scrollY * 0.01));
-        if (in.pinch != 0) camera.zoom(std::exp(-in.pinch * 2.0));
-        if (in.down['w']) camera.moveForward(1.0 * dt);
-        if (in.down['s']) camera.moveForward(-1.0 * dt);
-        if (in.down['a']) camera.pan(-0.8 * dt, 0);
-        if (in.down['d']) camera.pan(0.8 * dt, 0);
-        if (in.down['q']) camera.pan(0, -0.8 * dt);
-        if (in.down['e']) camera.pan(0, 0.8 * dt);
-        if (in.down[Key::Left]) camera.orbit(1.2 * dt, 0);
-        if (in.down[Key::Right]) camera.orbit(-1.2 * dt, 0);
-        if (in.down[Key::Up]) camera.orbit(0, 0.8 * dt);
-        if (in.down[Key::Down]) camera.orbit(0, -0.8 * dt);
+        if (in.pressed['o']) camera.scopeUp(!camera.scopeOn());
+        if (camera.scopeOn()) {
+            // The scope: the eye stays put. Dragging moves the sky with the pointer, scrolling
+            // magnifies; moving keys do nothing until it is down.
+            const double perPoint = camera.kNormalFov / std::max(1.0, double(lastView.height) / std::max(1.0f, lastView.pixelScale));
+            if (leftDrag || panDrag) camera.scopeLook(in.mouseDX * perPoint, -in.mouseDY * perPoint);
+            if (in.scrollY != 0) camera.scopeMagnify(std::exp(in.scrollY * 0.01));
+            if (in.pinch != 0) camera.scopeMagnify(std::exp(in.pinch * 2.0));
+            if (in.down[Key::Left]) camera.scopeLook(0.6 * dt, 0);  // look left
+            if (in.down[Key::Right]) camera.scopeLook(-0.6 * dt, 0);
+            if (in.down[Key::Up]) camera.scopeLook(0, -0.4 * dt);   // look up
+            if (in.down[Key::Down]) camera.scopeLook(0, 0.4 * dt);
+        } else {
+            if (panDrag) camera.pan(-in.mouseDX * 0.0015, in.mouseDY * 0.0015);
+            else if (leftDrag) camera.orbit(-in.mouseDX * 0.005, in.mouseDY * 0.005);
+            if (in.scrollY != 0) camera.zoom(std::exp(-in.scrollY * 0.01));
+            if (in.pinch != 0) camera.zoom(std::exp(-in.pinch * 2.0));
+            if (camera.held()) {  // held on a nebula's line of sight: W / S move along it
+                if (in.down['w']) camera.zoom(std::exp(-1.0 * dt));
+                if (in.down['s']) camera.zoom(std::exp(1.0 * dt));
+            } else {
+                if (in.down['w']) camera.moveForward(1.0 * dt);
+                if (in.down['s']) camera.moveForward(-1.0 * dt);
+            }
+            if (in.down['a']) camera.pan(-0.8 * dt, 0);
+            if (in.down['d']) camera.pan(0.8 * dt, 0);
+            if (in.down['q']) camera.pan(0, -0.8 * dt);
+            if (in.down['e']) camera.pan(0, 0.8 * dt);
+            if (in.down[Key::Left]) camera.orbit(1.2 * dt, 0);
+            if (in.down[Key::Right]) camera.orbit(-1.2 * dt, 0);
+            if (in.down[Key::Up]) camera.orbit(0, 0.8 * dt);
+            if (in.down[Key::Down]) camera.orbit(0, -0.8 * dt);
+        }
         for (char c : {'1', '2', '3', '4'})
             if (in.pressed[c]) camera.jumpTo(presetView(c)), follow = kNoStar;
         auto& s = renderer.settings;
@@ -627,9 +858,20 @@ int run(const Options& opt) {
         if (in.pressed['-']) s.saturation = std::max(0.0f, s.saturation - 0.2f);
         if (in.pressed['=']) s.saturation += 0.2f;
         if (in.pressed['x']) autoGainOn = !autoGainOn;
+        if (in.pressed['k'] && renderer.fieldStarCount() > 0) {  // Gaia's points: on -> tinted -> off
+            auto& st = renderer.settings;
+            if (!st.fieldStars) st.fieldStars = true, st.fieldTint = false;
+            else if (!st.fieldTint) st.fieldTint = true;
+            else st.fieldStars = false;
+        }
         if (in.pressed['g']) grid.enabled = !grid.enabled;
         if (in.pressed['b']) s.bloom = !s.bloom;
-        if (in.pressed['m']) s.skyDome = !s.skyDome;
+        if (in.pressed['m']) {  // Milky Way: photograph -> eye -> off -> photograph
+            if (!s.skyDome) s.skyDome = true, s.skyPhoto = true;
+            else if (s.skyPhoto) s.skyPhoto = false;
+            else s.skyDome = false;
+        }
+        if (in.pressed['n']) s.nebulae = !s.nebulae;
         if (in.pressed['v']) grid.dropLines = !grid.dropLines;
         if (in.pressed['i']) hud.showStatus = !hud.showStatus;
         if (in.pressed['l'])
@@ -648,6 +890,10 @@ int run(const Options& opt) {
                                      systemPanel.region(text, lastView, systemInput())})
                     onPanel |= px >= r.x0 && px <= r.x1 && py >= r.y0 && py <= r.y1;
             }
+            if (selectedNebula >= 0) {
+                ScreenRect r = nebulaDetails.region(text, lastView, nebulae.all()[size_t(selectedNebula)]);
+                onPanel |= px >= r.x0 && px <= r.x1 && py >= r.y0 && py <= r.y1;
+            }
             if (!onPanel) {
                 uint32_t hit = kNoStar;
                 double hitDist = INFINITY;
@@ -657,31 +903,76 @@ int run(const Options& opt) {
                     if (p.visible && std::hypot(p.x - px, p.y - py) <= r && e.distancePc < hitDist)
                         hit = e.record, hitDist = e.distancePc;
                 }
-                if (hit == kNoStar) hit = pickStar(lastView, catalog, renderer.settings, lastGain, resolved, px, py, starPos);
-                if (hit != kNoStar || !in.doubleClicked) selected = hit;
-                if (hit != kNoStar && in.doubleClicked) flyToStar(hit);
+                int nebulaHit = -1;
+                const float slop = 4.0f * lastView.pixelScale;
+                for (const auto& [r, k] : nebulaNames)  // a nebula's name
+                    if (px >= r.x0 - slop && px <= r.x1 + slop && py >= r.y0 - slop && py <= r.y1 + slop) nebulaHit = k;
+                if (hit == kNoStar && nebulaHit < 0) hit = pickStar(lastView, catalog, renderer.settings, lastGain, resolved, px, py, starPos);
+                bool nearStar = false;  // the click is right on the picked star
+                if (hit != kNoStar) {
+                    const ScreenPoint sp = projectToScreen(lastView, starPos(hit), 1.0f);
+                    nearStar = sp.visible && std::hypot(sp.x - px, sp.y - py) <= std::max(resolved.diskPixels(hit), 0.0f) + 8.0f * lastView.pixelScale;
+                }
+                // Else a nebula's image under the pointer (within its bright part), the most central
+                // first, unless the click is right on a star.
+                if (nebulaHit < 0 && !nearStar && renderer.settings.nebulae) {
+                    const double th = std::tan(0.5 * double(lastView.fovY));
+                    const double nx = (2.0 * px / lastView.width - 1.0) * th * lastView.width / lastView.height;
+                    const double ny = (1.0 - 2.0 * py / lastView.height) * th;
+                    const DVec3 ray = normalize(lastView.forward + lastView.right * nx + lastView.up * ny);
+                    double best = 0.75;
+                    for (size_t k = 0; k < nebulae.all().size(); ++k) {
+                        const data::Nebula& n = nebulae.all()[k];
+                        double u, v;
+                        if (StarRenderer::nebulaFade(n, lastView.eye) < 0.3f || !n.cardUv(lastView.eye, ray, u, v)) continue;
+                        if (const double r = data::Nebula::windowRadius(u, v); r < best) best = r, nebulaHit = int(k);
+                    }
+                }
+                if (nebulaHit >= 0) {
+                    selectNebula(nebulaHit);
+                    if (in.doubleClicked) goToNebula(nebulaHit);
+                } else {
+                    if (hit != kNoStar || !in.doubleClicked) selectStar(hit);
+                    if (hit != kNoStar && in.doubleClicked) flyToStar(hit);
+                }
             }
         }
         if (frame == 3 && !opt.flyTo.empty()) {
             uint32_t i = findStar(starInfo, opt.flyTo);
             if (i != kNoStar) {
-                selected = i;
+                selectStar(i);
                 flyToStar(i);
+            } else if (int k = findNebula(nebulae, opt.flyTo); k >= 0) {
+                selectNebula(k);
+                goToNebula(k);
             }
         }
+        if (frame == 6 && opt.magnify > 0 && camera.scopeOn())
+            camera.scopeMagnify(camera.fovGoal * opt.magnify / OrbitCamera::kNormalFov);
         if (in.pressed['c'] && selected != kNoStar) flyToStar(selected);
+        if (in.pressed['c'] && selectedNebula >= 0) goToNebula(selectedNebula);
 
         // Star browser (/): search as you type; pick to select, Return / double-click to fly.
         if (in.pressed['/']) window->showBrowser(true);
         if (in.browserQueryChanged) showBrowserResults(in.browserQuery);
-        if (in.browserSelected >= 0 && size_t(in.browserSelected) < browserResults.size())
-            selected = browserResults[size_t(in.browserSelected)];
-        if (in.browserActivated >= 0 && size_t(in.browserActivated) < browserResults.size()) {
-            selected = browserResults[size_t(in.browserActivated)];
-            flyToStar(selected);
+        if (in.browserSelected >= 0 && size_t(in.browserSelected) < browserResults.size()) {
+            const BrowserRow& r = browserResults[size_t(in.browserSelected)];
+            r.nebula >= 0 ? selectNebula(r.nebula) : selectStar(r.star);
         }
-        if (in.pressed[Key::Escape]) {  // Esc clears the selection, then leaves full screen, then quits
-            if (selected != kNoStar) selected = kNoStar;
+        if (in.browserActivated >= 0 && size_t(in.browserActivated) < browserResults.size()) {
+            const BrowserRow& r = browserResults[size_t(in.browserActivated)];
+            if (r.nebula >= 0) {
+                selectNebula(r.nebula);
+                goToNebula(r.nebula);
+            } else {
+                selectStar(r.star);
+                flyToStar(selected);
+            }
+        }
+        if (in.pressed[Key::Escape]) {  // Esc: scope down, then free a held view, clear the selection, leave full screen, quit
+            if (camera.scopeOn()) camera.scopeUp(false);
+            else if (camera.held()) camera.release();
+            else if (selected != kNoStar || selectedNebula >= 0) selectStar(kNoStar);
             else if (window->isFullscreen()) window->toggleFullscreen();
             else break;
         }
@@ -701,6 +992,19 @@ int run(const Options& opt) {
         }
         camera.update(dt);
         clockSeconds += dt;
+        // Held on a nebula: expose for it, as its photograph was, so its brightest part comes out
+        // near white (everything else brightens alike). Eases in log, back to 1 once released.
+        {
+            float goal = 1.0f;
+            if (camera.held() && renderer.settings.nebulae)
+                for (const data::Nebula& n : nebulae.all())
+                    if (length(n.center - camera.current.target) < 1e-9) {
+                        const float peak = renderer.nebulaPeakLight(n) * renderer.settings.displayExposure;
+                        if (peak > 0) goal = std::clamp(kNebulaWhite / peak, 1.0f, 1000.0f);
+                    }
+            float& b = renderer.settings.exposureBoost;
+            b = std::exp(std::lerp(std::log(b), std::log(goal), float(1.0 - std::exp(-2.0 * dt))));
+        }
         // Place the Solar System on the date; the camera rides along with the body it went to.
         if (!bodies.empty()) {
             const DVec3 before = follow != kNoStar ? starPos(follow) : DVec3{};
@@ -742,8 +1046,11 @@ int run(const Options& opt) {
             hud.dropLines = grid.dropLines;
             hud.autoGain = autoGainOn;
             hud.bloom = renderer.settings.bloom;
-            hud.skyDome = renderer.hasSkyDome() ? int(renderer.settings.skyDome) : -1;
+            hud.gaia = renderer.fieldStarCount() == 0 ? -1 : !renderer.settings.fieldStars ? 0 : renderer.settings.fieldTint ? 2 : 1;
+            hud.skyDome = !renderer.hasSkyDome() ? -1 : !renderer.settings.skyDome ? 0 : renderer.settings.skyPhoto ? 2 : 1;
+            hud.nebulae = renderer.hasNebulae() ? int(renderer.settings.nebulae) : -1;
             hud.exposure = renderer.settings.exposure;
+            hud.exposureBoost = renderer.settings.exposureBoost;
             hud.saturation = renderer.settings.saturation;
             hud.starCount = renderer.starCount();
             hud.zoomDistancePc = camera.current.distance;
@@ -752,6 +1059,15 @@ int run(const Options& opt) {
             hud.reticleTravel = reticleTravel;
             hud.refreshHz = opt.vsync && window->refreshInterval() > 0 ? float(1.0 / window->refreshInterval()) : 0.0f;
             labelLayer.blocked = hudRegions(text, view, hud);
+            if (selectedNebula >= 0) labelLayer.blocked.push_back(nebulaDetails.region(text, view, nebulae.all()[size_t(selectedNebula)]));
+            if (camera.scopeOn())
+                labelLayer.blocked.push_back(drawScope(nullptr, text, view, camera.magnification(), nebulae, renderer.settings.nebulae));
+            // Held on a nebula's line of sight: which, and how to get out.
+            const data::Nebula* heldOn = nullptr;
+            if (camera.held())
+                for (const data::Nebula& n : nebulae.all())
+                    if (length(n.center - camera.current.target) < 1e-9) heldOn = &n;
+            if (heldOn) labelLayer.blocked.push_back(drawHeld(nullptr, text, view, *heldOn));
             if (selected != kNoStar) {
                 labelLayer.blocked.push_back(detailsRegion(view));
                 if (ScreenRect r = systemPanel.region(text, view, systemInput()); r.x1 > r.x0)
@@ -811,6 +1127,8 @@ int run(const Options& opt) {
                     if (k != kNoStar && length(starPos(k) - ret.star) < 1e-9) dest = k;
                 reticleIn.state = ret;
                 reticleIn.name = dest != kNoStar ? starDisplayName(dest < starInfo.size() ? &starInfo[dest] : nullptr, dest) : "";
+                for (const data::Nebula& n : nebulae.all())
+                    if (dest == kNoStar && length(n.center - ret.star) < 1e-9) reticleIn.name = n.name;
                 reticleIn.regionName = regionName;
                 reticleIn.regionDetail = regionDetail;
                 reticleIn.distancePc = length(ret.star - view.eye);
@@ -823,14 +1141,28 @@ int run(const Options& opt) {
             labelLayer.bodies = &bodies;
             labelLayer.frameSeconds = frameDt;
             labelLayer.layout(view, renderer.settings, gain, text);
+            nebulaNames.clear();
+            if (labelLayer.mode != LabelMode::Off && renderer.settings.nebulae)
+                nebulaNames = drawNebulaLabels(text, view, nebulae, labelLayer.blocked);
+            if (labelLayer.mode != LabelMode::Off) {
+                // Sky features yield to everything already named: stars, bodies, nebulae, panels.
+                std::vector<ScreenRect> taken = labelLayer.blocked;
+                taken.insert(taken.end(), labelLayer.drawnRects().begin(), labelLayer.drawnRects().end());
+                for (const auto& [r, k] : nebulaNames) taken.push_back(r);
+                drawSkyLabels(text, view, skyLabels, renderer.settings.skyRadiusPc, taken);
+            }
             lines.begin(view);
             // Grid scale (picks which distance rings show, and how far out drop lines reach): the
             // zoom distance, or the distance from the Sun (where the rings are centred) if larger,
             // and never below 3 pc. Close to a star, after a fly-to or in the Sun close-up (4),
             // the zoom is a few stellar radii; without these, no ring would qualify and the grid
-            // and drop lines would vanish.
+            // and drop lines would vanish. The zoom is the camera's exposure distance: during a
+            // flight the orbit distance jumps at once to the distance to the destination (hundreds
+            // of parsecs for a far nebula or star), which would switch the grid to rings that size
+            // before the camera has moved; the exposure distance holds the zoom at the start and
+            // blends to the arrival.
             constexpr double kMinGridScalePc = 3.0;
-            const double gridScale = std::max({camera.current.distance, length(view.eye), kMinGridScalePc});
+            const double gridScale = std::max({camera.exposureDistance(), length(view.eye), kMinGridScalePc});
             // Drop lines for labelled stars, except stars drawn as a disk (lines have no depth, so
             // the line would be drawn across the star instead of hidden behind or below it).
             std::vector<uint32_t> dropStars;
@@ -853,6 +1185,16 @@ int run(const Options& opt) {
                 else details.draw(text, view, detailsInput(view));
                 systemPanel.draw(text, view, systemInput());
             }
+            if (selectedNebula >= 0) {
+                const data::Nebula& n = nebulae.all()[size_t(selectedNebula)];
+                // Brackets round its bright part, unless it fills the view (the panel says what it is).
+                const double d = length(n.center - view.eye);
+                const float halfPx = float(length(n.halfUp) / d / std::tan(0.5 * view.fovY) * 0.5 * view.height);
+                if (halfPx * 0.75f < 0.4f * float(view.height)) drawSelectionMarker(text, view, n.center, halfPx * 0.75f);
+                nebulaDetails.draw(text, view, n);
+            }
+            if (camera.scopeOn()) drawScope(&text, text, view, camera.magnification(), nebulae, renderer.settings.nebulae);
+            if (heldOn) drawHeld(&text, text, view, *heldOn);
             drawHud(text, view, hud);
             text.flush(c, target);
         };

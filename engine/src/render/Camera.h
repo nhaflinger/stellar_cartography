@@ -20,7 +20,10 @@ public:
     };
 
     State current, goal;
-    double fovY = 60.0 * kPi / 180.0;
+    static constexpr double kNormalFov = 60.0 * kPi / 180.0;
+    static constexpr double kMaxMagnification = 2500.0;  // the scope's limit: a ~1.4' field
+    double fovY = kNormalFov;   // this frame's vertical field of view; eases toward fovGoal
+    double fovGoal = kNormalFov;
     double smoothing = 10.0;  // 1/s; higher = snappier
 
     void snap() { current = goal; }
@@ -29,7 +32,20 @@ public:
     void zoom(double factor);                    // distance *= factor
     void pan(double right, double up);           // in units of the current distance
     void moveForward(double amount);             // along the view direction, keeps distance
-    void jumpTo(const State& s) { goal = s; cancelFlight(); }
+    void jumpTo(const State& s) { scopeUp(false); hold_ = {}; goal = s; cancelFlight(); }
+
+    // The scope: magnifies the sky from where the camera is. The eye stays put, the view turns
+    // about it and the field narrows, down to kNormalFov / kMaxMagnification. Starting a flight or
+    // a jump takes it down.
+    void scopeUp(bool on);
+    bool scopeOn() const { return scope_.on; }
+    // Turns the view about the eye (radians at 1x; scaled by the field, so a drag moves the sky
+    // under the pointer at any magnification).
+    void scopeLook(double dYaw, double dPitch);
+    void scopeMagnify(double factor);              // field /= factor
+    // Puts the scope up and slews it to look along dir (unit) with this vertical field.
+    void scopeAt(const DVec3& dir, double fov);
+    double magnification() const { return kNormalFov / fovY; }
     // Moves everything the camera holds (its target, goal and any reticle approach) by d: keeps
     // the view riding along with a moving body. A route flight's path is not moved.
     void translate(const DVec3& d);
@@ -64,6 +80,15 @@ public:
     // is skipped when the camera is already inside or close to the region.
     // Any zoom, pan, orbit or jump cancels it.
     void approach(const DVec3& target, double distance, double regionRadius = 0.0);
+
+    // A reticle approach that arrives on a line: during the dives the line of approach swings onto
+    // `axis` (unit, toward the target), so the camera ends at target - axis * distance looking
+    // along it. Then the view is held on that line: orbiting and panning do nothing, and zooming
+    // moves along it, between minDistance and maxDistance from the target. For a nebula's image,
+    // which is right only along Earth's line of sight. Jumps, flights and the scope release it.
+    void approachOnAxis(const DVec3& target, double distance, const DVec3& axis, double minDistance, double maxDistance);
+    bool held() const { return hold_.on; }
+    void release() { hold_ = {}; }
 
     // What the reticle overlay needs this frame.
     struct ReticleDisplay {
@@ -119,6 +144,8 @@ private:
         double routeOpacity = 0;     // displayed route opacity (fades after arrival)
         // Reticle approach.
         DVec3 star, eye0, look0;     // destination; where this stage starts and the view direction
+        DVec3 approachFrom;          // the line of approach at the start (unit, toward the star)
+        DVec3 axis;                  // approachOnAxis: the line it swings onto (zero: none)
         double Dstart = 1;           // distance to the star when the approach began
         double D0 = 1, D1 = 1;       // this stage's dive: from D0 to D1
         double stop = 1, regionRadius = 0, regionEnd = 0;  // final distance; stage 1 region, where its dive ends
@@ -126,6 +153,14 @@ private:
         double alignDuration = 0, diveDuration = 1;
         double reticleOpacity = 0;
     } flight_;
+    struct Hold {
+        bool on = false, pending = false;  // pending: on when the approach arrives
+        double minDistance = 0, maxDistance = 0;
+    } hold_;
+    struct Scope {
+        bool on = false;
+        DVec3 eye;
+    } scope_;
     void updateApproach(double dt);
     void cancelFlight();
     void setPose(const DVec3& eye, const DVec3& forward, double targetDistance);
