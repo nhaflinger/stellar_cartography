@@ -605,11 +605,33 @@ def test_gaia_records_sorted_and_v_from_g():
 
 def test_sky_labels_build(monkeypatch, tmp_path):
     from sc_pipeline.enrich import sky_labels
-    sim = pd.DataFrame({"ident": ["NAME LMC", "M  31"], "main_id": ["NAME LMC", "M  31"], "otype": ["G", "G"],
-                        "ra": [80.894, 10.6847], "dec": [-69.756, 41.2687]}).set_index("ident")
+    sim = pd.DataFrame({"ident": ["M  31", "NAME Carina Nebula"], "main_id": ["M  31", "NAME Carina Nebula"],
+                        "otype": ["G", "HII"], "ra": [10.6847, 161.265], "dec": [41.2687, -59.867]}).set_index("ident")
     monkeypatch.setattr(sky_labels, "fetch", lambda refetch: sim)
     out, stats = sky_labels.build(tmp_path, False)
-    assert list(out["name"]) == ["Large Magellanic Cloud", "Andromeda Galaxy"]
-    assert out.iloc[0]["always"] == 1 and out.iloc[0]["kind"] == "galaxy"
-    assert "Small Magellanic Cloud" in stats["missing_in_simbad"]
+    assert list(out["name"]) == ["Andromeda Galaxy", "Carina Nebula"]
+    assert out.iloc[0]["always"] == 1 and out.iloc[0]["kind"] == "galaxy" and out.iloc[1]["always"] == 0
+    assert "Triangulum Galaxy" in stats["missing_in_simbad"]
     assert len(stats["missing_in_simbad"]) == len(sky_labels.FEATURES) - 2
+
+
+def test_galaxy_card_replaces_its_dome_light():
+    from sc_pipeline.enrich import sky
+    bins = 5
+    H, W = 180 * bins, 360 * bins
+    place = {"ra": 80.9, "dec": -69.8, "width_arcmin": 14 * 60.0, "height_arcmin": 14 * 60.0, "north_deg": 0.0}
+    img = np.zeros((H, W, 4), np.float32)
+    img[..., :3] = 0.1                                       # the Milky Way's level
+    rows, cols, win, radius = sky.card_grid(place, H, W)
+    bump = radius < 0.4                                      # well inside the window (win = 1)
+    sub = img[np.ix_(rows, cols)]
+    sub[bump, :3] += 1.0
+    img[np.ix_(rows, cols)] = sub
+    b_edges = np.radians(np.linspace(-90.0, 90.0, H + 1))
+    omega = (np.radians(1.0 / bins) * np.diff(np.sin(b_edges)) * (180 / np.pi * 3600) ** 2)[rows]
+    expect = float((bump * omega[:, None]).sum()) * 10 ** (-0.4 * sky.MAG_ZERO)
+    assert abs(sky.galaxy_excess(img, place, bins) / expect - 1) < 1e-3
+    nebs = pd.DataFrame([{"ra_deg": 80.9, "dec_deg": -69.8, "width_arcmin": 840.0, "height_arcmin": 840.0,
+                          "north_deg": 0.0, "galaxy": 1}])
+    assert sky.flatten_galaxies(img, nebs) == 1
+    assert np.allclose(img[np.ix_(rows, cols)][..., :3], 0.1, atol=1e-5)

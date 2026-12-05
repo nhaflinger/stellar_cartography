@@ -13,6 +13,15 @@ Per image:
   brightness:    scaled so the card's total light is the nebula's integrated V magnitude, in the
                  dome's surface-brightness units (sky.MAG_ZERO).
 
+The Magellanic Clouds (GALAXIES) are cards too, at their distance, but a galaxy is made of stars:
+  image:         a DSS2 colour mosaic from hips2fits, cut in tiles on one gnomonic grid (exact
+                 astrometry, so no fit);
+  stars removed: only those the engine draws as points (the catalogue's and Gaia's, to the sky
+                 dome's cut); every fainter star stays, as the galaxy's own light;
+  brightness:    the light the sky dome holds for the galaxy (its glow above the Milky Way's level
+                 around it, under the card's window), so the card replaces it exactly: the sky
+                 stage then lowers the dome under the card to that surrounding level.
+
 Writes nebulae.tsv and textures/neb_<id>.png (spec in docs/data-format.md). Downloads are cached
 in data/raw/nebulae/.
 """
@@ -38,7 +47,8 @@ DSS_LICENCE = "Digitized Sky Surveys: STScI, under U.S. Government grant NAG W-2
 OBSERVATORY_LICENCE = "CC BY 4.0"
 MAX_SIZE = 2048  # texture's longest side, pixels
 ATTRIBUTION = ("Nebula images: ESO and NOIRLab (CC BY 4.0; credits per image in nebulae.tsv) and the Digitized Sky "
-               "Surveys (STScI, via CDS hips2fits). Positions and planetary-nebula parallaxes: SIMBAD.")
+               "Surveys (STScI, via CDS hips2fits; also the Magellanic Clouds). Positions and planetary-nebula "
+               "parallaxes: SIMBAD. Magellanic Cloud distances: Pietrzynski et al. 2019, Graczyk et al. 2020.")
 
 
 @dataclass(frozen=True)
@@ -54,6 +64,38 @@ class Nebula:
     dist_pc: float = 0.0      # else a fixed distance...
     dist_ref: str = ""        # ...and its source
     description: str = ""     # a few sentences about the object, shown in the engine's panel
+
+
+@dataclass(frozen=True)
+class Galaxy:
+    id: str
+    name: str
+    simbad: str               # SIMBAD identifier: centre
+    aliases: str
+    card_deg: float           # the card's width and height (its window shows fully within 3/4 of it)
+    size_px: int              # the image's width and height
+    dist_pc: float
+    dist_ref: str
+    description: str
+
+
+GALAXIES = [
+    Galaxy("lmc", "Large Magellanic Cloud", "NAME LMC", "LMC,Nubecula Major", 14.0, 8192, 49590.0,
+           "Pietrzyński et al. 2019 (Nature 567, 200), eclipsing binaries",
+           "The largest of the Milky Way's satellite galaxies, about 50,000 parsecs away and some 10% of our "
+           "Galaxy's mass, plain to the eye from the southern hemisphere. A barred spiral disrupted into an "
+           "irregular shape by the Milky Way's and the Small Cloud's pull. It is rich in gas and forming "
+           "stars: its Tarantula Nebula is the most active star-forming region in the Local Group, and in "
+           "1987 it held the nearest supernova seen since the telescope was invented."),
+    Galaxy("smc", "Small Magellanic Cloud", "NAME SMC", "SMC,Nubecula Minor", 7.0, 4096, 62440.0,
+           "Graczyk et al. 2020 (ApJ 904, 13), eclipsing binaries",
+           "A dwarf irregular galaxy about 62,000 parsecs away, the Large Cloud's smaller companion. The two "
+           "trail a stream of hydrogen, the Magellanic Stream, torn out as they fall around the Milky Way, and "
+           "a bridge of gas and young stars joins them. Poor in heavy elements, it shows how stars form in "
+           "conditions like the early universe's. It is seen nearly end-on: it is stretched some 20,000 "
+           "parsecs along our line of sight."),
+]
+TILE = 2048  # hips2fits cutout size for the mosaics
 
 
 NEBULAE = [
@@ -104,18 +146,26 @@ KIND = {"HII": "emission nebula (H II region)", "PN": "planetary nebula", "SNR":
 # ---- sources --------------------------------------------------------------------------------
 
 def simbad_info(refetch: bool) -> pd.DataFrame:
-    ids = sorted({n.simbad for n in NEBULAE} | {n.dist_simbad for n in NEBULAE if n.dist_simbad})
+    ids = sorted({n.simbad for n in NEBULAE} | {n.dist_simbad for n in NEBULAE if n.dist_simbad}
+                 | {g.simbad for g in GALAXIES})
     quoted = ",".join("'" + i.replace("'", "''") + "'" for i in ids)
     q = ("SELECT i.id AS ident, b.main_id, b.otype, b.ra, b.dec, b.plx_value, b.plx_err, b.plx_bibcode, "
          "b.galdim_majaxis, b.galdim_minaxis FROM ident AS i JOIN basic AS b ON b.oid = i.oidref "
          f"WHERE i.id IN ({quoted})")
     path = net.raw_dir("nebulae") / "simbad.csv"
-    net.cached(path, lambda: net.first_working(
-        net.SIMBAD_TAP, lambda u: net.get(u, {"REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "csv", "QUERY": q})),
-        refetch)
-    t = pd.read_csv(path, keep_default_na=False, na_values=[""])
-    t["key"] = t["ident"].map(_norm)
-    return t.set_index("key")
+
+    def load(again: bool) -> pd.DataFrame:
+        net.cached(path, lambda: net.first_working(
+            net.SIMBAD_TAP, lambda u: net.get(u, {"REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "csv", "QUERY": q})),
+            again)
+        t = pd.read_csv(path, keep_default_na=False, na_values=[""])
+        t["key"] = t["ident"].map(_norm)
+        return t.set_index("key")
+
+    t = load(refetch)
+    if not refetch and not {_norm(i) for i in ids} <= set(t.index):  # cached before an object was added
+        t = load(True)
+    return t
 
 
 def _norm(ident: str) -> str:
@@ -171,6 +221,46 @@ def dss_image(nid: str, ra: float, dec: float, fov_deg: float, refetch: bool) ->
     return _load(png.read_bytes()), place
 
 
+def dss_mosaic(gal: Galaxy, ra: float, dec: float, refetch: bool) -> tuple[np.ndarray, dict]:
+    """A DSS2 colour image of gal.size_px square on one gnomonic grid centred on (ra, dec), north up,
+    fetched in TILE-square pieces (each cached). Its scale makes the tangent plane's half-width
+    tan(card / 2), as the engine's card (and sky_to_pixel) take it."""
+    import json
+    n = gal.size_px
+    cdelt = math.degrees(2.0 * math.tan(math.radians(gal.card_deg) / 2.0) / n)
+    img = np.zeros((n, n, 3), np.float32)
+    for i in range(n // TILE):          # tile rows, from the south (FITS y runs north)
+        for j in range(n // TILE):      # tile columns, from the east (x runs west)
+            wcs = {"NAXIS": 2, "NAXIS1": TILE, "NAXIS2": TILE, "CTYPE1": "RA---TAN", "CTYPE2": "DEC--TAN",
+                   "CRVAL1": ra, "CRVAL2": dec, "CDELT1": -cdelt, "CDELT2": cdelt, "RADESYS": "ICRS",
+                   "CRPIX1": n / 2 + 0.5 - TILE * j, "CRPIX2": n / 2 + 0.5 - TILE * i}
+            params = {"hips": "CDS/P/DSS2/color", "wcs": json.dumps(wcs), "format": "png"}
+            png = net.cached(net.raw_dir("nebulae") / f"dss_{gal.id}_{n}_{i}_{j}.png",
+                             lambda: net.get(HIPS2FITS, params, timeout=600), refetch)
+            tile = np.asarray(Image.open(png).convert("RGB"), np.float32) / 255.0
+            y0 = n - TILE * (i + 1)     # the PNG's row 0 is north
+            img[y0:y0 + TILE, TILE * j:TILE * (j + 1)] = tile
+    place = {"ra": ra, "dec": dec, "width_arcmin": gal.card_deg * 60, "height_arcmin": gal.card_deg * 60,
+             "north_deg": 0.0, "credit": DSS_CREDIT, "licence": DSS_LICENCE,
+             "source_url": "https://alasky.cds.unistra.fr/hips-image-services/hips2fits"}
+    return img, place
+
+
+def drawn_stars(ra: float, dec: float, radius_deg: float, build_dir: Path, cut: float) -> pd.DataFrame:
+    """The stars the engine draws as points near (ra, dec): Gaia's to G = cut (the gaia stage's
+    downloads) and the catalogue's (V, as G)."""
+    from . import gaia_stars
+    g = gaia_stars.fetch(False) if cut > 9.0 else pd.DataFrame(columns=["ra", "dec", "phot_g_mean_mag"])
+    g = g[g["phot_g_mean_mag"] < cut].rename(columns={"phot_g_mean_mag": "g"})[["ra", "dec", "g"]]
+    c = pd.read_csv(build_dir / "stars.info.tsv", sep="\t", usecols=["ra_deg", "dec_deg", "app_mag"])
+    c = c.rename(columns={"ra_deg": "ra", "dec_deg": "dec", "app_mag": "g"}).dropna()
+    t = pd.concat([g, c], ignore_index=True)
+    a0, d0 = math.radians(ra), math.radians(dec)
+    a, d = np.radians(t["ra"].to_numpy(float)), np.radians(t["dec"].to_numpy(float))
+    cos_sep = np.sin(d0) * np.sin(d) + np.cos(d0) * np.cos(d) * np.cos(a - a0)
+    return t[cos_sep > math.cos(math.radians(radius_deg))].reset_index(drop=True)
+
+
 def _load(data: bytes) -> np.ndarray:
     im = Image.open(io.BytesIO(data)).convert("RGB")
     s = MAX_SIZE / max(im.size)
@@ -199,7 +289,8 @@ def sky_to_pixel(ra, dec, place: dict, w: int, h: int) -> tuple[np.ndarray, np.n
     cosc = np.sin(d0) * np.sin(d) + np.cos(d0) * np.cos(d) * np.cos(a - a0)
     xi = np.cos(d) * np.sin(a - a0) / cosc                                         # east
     eta = (np.cos(d0) * np.sin(d) - np.sin(d0) * np.cos(d) * np.cos(a - a0)) / cosc  # north
-    scale = np.radians(place["width_arcmin"] / 60.0) / w                           # radians per pixel
+    # Radians of tangent plane per pixel: the half-width is tan(width / 2), as the engine's card.
+    scale = 2.0 * np.tan(np.radians(place["width_arcmin"] / 60.0) / 2.0) / w
     west, north = -xi / scale, eta / scale
     phi = np.radians(place["north_deg"])
     x = w / 2 + west * np.cos(phi) + north * np.sin(phi)
@@ -309,14 +400,15 @@ def fit_place(img: np.ndarray, stars: pd.DataFrame, place: dict) -> tuple[dict, 
                     "shift_px": round(float(np.linalg.norm(project(np.array([place["ra"], place["dec"], place["width_arcmin"], place["north_deg"]]))[used].mean(0) - project(p)[used].mean(0))), 1)}
 
 
-def star_mask(img: np.ndarray, stars: pd.DataFrame, place: dict) -> np.ndarray:
-    """True where a star's light is: Gaia stars (radius grows with brightness) plus small points
-    standing out of a median-filtered copy."""
+def star_mask(img: np.ndarray, stars: pd.DataFrame, place: dict, points: bool = True,
+              halo: float = 1.0, growth: float = 0.2) -> np.ndarray:
+    """True where a star's light is: the listed stars (radius times halo, growing by 10^growth per
+    magnitude brighter) plus, if points, small points standing out of a median-filtered copy."""
     h, w, _ = img.shape
     arcsec_px = place["width_arcmin"] * 60 / w
     mask = np.zeros((h, w), bool)
     x, y = sky_to_pixel(stars["ra"], stars["dec"], place, w, h)
-    r_px = (1.5 + 8.0 * 10 ** (-0.2 * (stars["g"].to_numpy() - 10.0))) / arcsec_px
+    r_px = halo * (1.5 + 8.0 * 10 ** (-growth * (stars["g"].to_numpy() - 10.0))) / arcsec_px
     r_px = np.maximum(r_px, 2.0)
     inside = (x > -r_px) & (x < w + r_px) & (y > -r_px) & (y < h + r_px)
     for xc, yc, r in zip(x[inside], y[inside], r_px[inside]):
@@ -324,6 +416,8 @@ def star_mask(img: np.ndarray, stars: pd.DataFrame, place: dict) -> np.ndarray:
         y0, y1 = int(max(yc - r - 1, 0)), int(min(yc + r + 2, h))
         yy, xx = np.mgrid[y0:y1, x0:x1]
         mask[y0:y1, x0:x1] |= (xx + 0.5 - xc) ** 2 + (yy + 0.5 - yc) ** 2 <= r * r
+    if not points:
+        return mask
     # Points Gaia's list misses (fainter stars, saturated cores' neighbours): brighter than the
     # local median by a margin, grown by a couple of pixels.
     _, points = _points(img, 0.035, 0.07)
@@ -361,10 +455,12 @@ def inpaint(img: np.ndarray, mask: np.ndarray) -> np.ndarray:
     return filled
 
 
-def process(img_srgb: np.ndarray, stars: pd.DataFrame, place: dict, vmag: float) -> tuple[np.ndarray, float]:
+def process(img_srgb: np.ndarray, stars: pd.DataFrame, place: dict, vmag: float, points: bool = True,
+            halo: float = 1.0, growth: float = 0.2) -> tuple[np.ndarray, float]:
     """-> (sRGB-encoded uint8 image, peak): the texel at 255 is `peak` in sky.MAG_ZERO units."""
     h, w, _ = img_srgb.shape
-    clean = inpaint(img_srgb, star_mask(img_srgb, stars, place))
+    clean = inpaint(img_srgb, star_mask(img_srgb, stars, place, points, halo, growth))
+    del img_srgb
     lin = srgb_to_linear(np.clip(clean, 0, 1))
     border = np.zeros((h, w), bool)
     b = max(4, int(0.04 * min(h, w)))
@@ -382,6 +478,41 @@ def process(img_srgb: np.ndarray, stars: pd.DataFrame, place: dict, vmag: float)
 
 
 # ---- build ----------------------------------------------------------------------------------
+
+# DSS's photographic plates spread a star's light far wider than a CCD, and more so the brighter it is.
+DSS_HALO, DSS_GROWTH = 2.5, 0.25
+
+
+def build_galaxies(build_dir: Path, info: pd.DataFrame, refetch: bool) -> list[dict]:
+    from . import gaia_stars
+    cut = gaia_stars.MAG_LIMIT if (build_dir / "gaia_stars.scst").exists() else 9.0
+    bins = 5
+    dome, _ = sky.make_dome(sky.fetch(cut, bins, refetch), bins)
+    rows = []
+    for gal in GALAXIES:
+        s = info.loc[_norm(gal.simbad)]
+        img, place = dss_mosaic(gal, float(s["ra"]), float(s["dec"]), refetch)
+        flux = sky.galaxy_excess(dome, place, bins)          # V flux (V = 0 is 1) the card takes over
+        vmag = -2.5 * math.log10(flux)
+        stars = drawn_stars(place["ra"], place["dec"], 0.75 * gal.card_deg, build_dir, cut)
+        out, peak = process(img, stars, place, vmag, points=False, halo=DSS_HALO, growth=DSS_GROWTH)
+        del img
+        tex = f"neb_{gal.id}.png"
+        Image.fromarray(out).save(build_dir / "textures" / tex, compress_level=6)
+        rows.append({
+            "id": gal.id, "name": gal.name, "aliases": gal.aliases, "kind": "galaxy (satellite of the Milky Way)",
+            "simbad_id": str(s["main_id"]).strip(), "ra_deg": round(place["ra"], 6), "dec_deg": round(place["dec"], 6),
+            "dist_pc": gal.dist_pc, "dist_ref": gal.dist_ref,
+            "width_arcmin": place["width_arcmin"], "height_arcmin": place["height_arcmin"], "north_deg": 0.0,
+            "vmag": round(vmag, 2), "peak": float(f"{peak:.5g}"), "texture": tex, "galaxy": 1,
+            "credit": place["credit"], "licence": place["licence"], "source_url": place["source_url"],
+            "description": gal.description, "stars_masked": int(len(stars)), "astrometry_stars": 0,
+            "astrometry_rms_px": None,
+        })
+        print(f"  {gal.name}: {gal.size_px}x{gal.size_px} ({gal.card_deg * 3600 / gal.size_px:.1f}\"/px), "
+              f"{len(stars):,} drawn stars removed, light from the dome V = {vmag:.2f}, peak {peak:.3g}")
+    return rows
+
 
 def build(build_dir: Path, refetch: bool) -> tuple[pd.DataFrame, dict]:
     info = simbad_info(refetch)
@@ -414,12 +545,14 @@ def build(build_dir: Path, refetch: bool) -> tuple[pd.DataFrame, dict]:
             "simbad_id": str(s["main_id"]).strip(), "ra_deg": round(place["ra"], 6), "dec_deg": round(place["dec"], 6),
             "dist_pc": round(dist, 1), "dist_ref": ref,
             "width_arcmin": round(place["width_arcmin"], 3), "height_arcmin": round(place["height_arcmin"], 3),
-            "north_deg": place["north_deg"], "vmag": n.vmag, "peak": float(f"{peak:.5g}"), "texture": tex,
+            "north_deg": place["north_deg"], "vmag": n.vmag, "peak": float(f"{peak:.5g}"), "texture": tex, "galaxy": 0,
             "credit": place["credit"], "licence": place["licence"], "source_url": place["source_url"],
             "description": n.description,
             "stars_masked": int(len(stars)), "astrometry_stars": fit["matched"], "astrometry_rms_px": fit.get("rms_px"),
         })
         print(f"  {n.name}: {w}x{h}, {dist:.0f} pc, placement fitted on {fit['matched']} stars "
               f"(rms {fit.get('rms_px')} px, moved {fit.get('shift_px')} px), peak {peak:.3g}")
+    rows += build_galaxies(build_dir, info, refetch)
     t = pd.DataFrame(rows)
-    return t, {"nebulae": len(t), "observatory_images": int(sum(bool(n.image) for n in NEBULAE))}
+    return t, {"nebulae": len(NEBULAE), "galaxies": len(GALAXIES),
+               "observatory_images": int(sum(bool(n.image) for n in NEBULAE))}
