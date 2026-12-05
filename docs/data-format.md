@@ -15,7 +15,9 @@ The pipeline writes one directory per build, e.g. `data/build/hyg41/`:
 | `doubles.tsv` | *Enrichment:* double-star pairs of each star's system (WDS), with orbits (ORB6) |
 | `solar_system.tsv` | *Enrichment:* the Sun's planets, dwarf planets, notable small bodies and moons |
 | `exoplanet_styles.tsv` | *Enrichment:* the illustrative look of each kind of exoplanet (`planet_class`) |
-| `sky_dome.scsk` | *Enrichment:* the sky dome: the glow of the stars fainter than the catalogue (Gaia DR3), a Galactic map |
+| `gaia_stars.scst` | *Enrichment:* Gaia DR3's stars to G = 12 that the catalogue lacks, as points (the `stars.scst` record format) |
+| `sky_dome.scsk` | *Enrichment:* the sky dome: the glow of the stars fainter than every star drawn as a point (Gaia DR3) and of hydrogen (H-alpha), a Galactic map |
+| `sky_labels.tsv` | *Enrichment:* names of the sky's features that are not stars (galaxies, large nebulae, remnants, dark clouds), with their direction and size |
 | `textures/` | *Enrichment:* global image maps of Solar System bodies, and the exoplanet style maps |
 | `shapes/` | *Enrichment:* shape models (meshes) of irregular Solar System bodies |
 | `stars.parquet` | Full canonical table, including stars with no distance (tooling only) |
@@ -93,7 +95,7 @@ Written by `sc-pipeline enrich` into an existing build. All of them are optional
 - UTF-8, tab-separated, one header row. An empty field means null.
 - `index` is the record index in `stars.scst`, so the files join to every other per-record file (`solar_system.tsv` has no `index`: see below).
 - Unlike `stars.info.tsv`, the rows are **sparse**: only matched stars appear. A star can have several rows in `planets.tsv` and `doubles.tsv`. Rows are sorted by `index`.
-- Raw downloads are cached in `data/raw/{simbad,planets,wds,solar}/`. `--refetch` downloads them again.
+- Raw downloads are cached in `data/raw/{simbad,planets,wds,solar,nebulae,gaia_stars,gaia_sky,halpha,sky_labels}/`. `--refetch` downloads them again.
 - Sources and their required credit lines are listed under `enrichment.attribution` in `manifest.json`.
 - The engine (`engine/src/data/StarExtras.cpp`) finds columns by header name and ignores unknown ones, so new columns can be added without breaking it. Rows whose `index` is out of range are skipped; in `planets.tsv` they are kept with no host.
 
@@ -315,21 +317,88 @@ Grid models (a radius on a latitude–longitude grid) become a closed mesh with 
 
 The planets' and the Moon's maps are Solar System Scope's 2k maps. The moons', dwarf planets' and asteroids' maps (`<id>_map.jpg`, at most 2048 × 1024) are made from the USGS Astrogeology and NASA/JPL mission mosaics (Voyager, Galileo, Cassini, New Horizons, Dawn, Viking): shifted to the longitude convention above, unimaged areas filled with the imaged surface's mean, and each band scaled so the area-weighted mean is the body's photometric mean colour (which tints the greyscale mosaics). Voyager saw only the southern hemispheres of Uranus's moons and of Triton, and New Horizons could not see Pluto's and Charon's far south (then in winter night); the rest is that flat mean. Titan has none: its surface maps are taken in the infrared, through haze the eye cannot see past.
 
-### `sky_dome.scsk` (version 1, little-endian)
+### `nebulae.tsv` and `textures/neb_*.png`
 
-The unresolved light of the stars the catalogue does not hold: every Gaia DR3 source with G at or above the cut (9 by default; the catalogue is nearly complete to about V = 9), summed in bins of 0.2° in Galactic longitude and latitude. The engine draws it behind the stars, at the stars' photometry, so the Milky Way band, the bulge, the dust lanes (fewer stars behind dust), the Magellanic Clouds and M31's core all come from star counts and nothing is counted twice. A build with more stars (Gaia as points) raises the cut and rebuilds it.
+Nearby nebulae as image cards: one photograph per nebula, placed at its distance and real size, facing the Sun. It is exact from near Earth and fades as the view swings away from Earth's line of sight; the engine travels to a nebula along that line and holds the view on it. One row per nebula; no `index` column, since nebulae are not stars.
 
-The header is 32 bytes: magic `"SCSK"`, u16 version = 1, u16 header size = 32, u32 width, u32 height, f32 `mag_zero`, f32 `mag_min`, then 8 reserved bytes.
+| Column | Meaning |
+|---|---|
+| `id` | short id (`m42`, `ngc7293`, ...) |
+| `name`, `aliases` | display name; other names, comma-separated |
+| `kind` | e.g. `emission nebula (H II region)`, `planetary nebula`, `supernova remnant` |
+| `simbad_id` | SIMBAD's main identifier |
+| `ra_deg`, `dec_deg` | ICRS centre of the image (refitted to Gaia, below) |
+| `dist_pc`, `dist_ref` | distance, and where it comes from: a Gaia parallax via SIMBAD (of the central star, or of the ionising cluster for H II regions), or a published distance |
+| `width_arcmin`, `height_arcmin` | the image's angular size |
+| `north_deg` | celestial north, degrees clockwise of the image's vertical (east is then 90° counter-clockwise of north, as on the sky) |
+| `vmag` | the nebula's integrated V magnitude, which sets the brightness |
+| `peak` | the surface brightness of a texel of 255, in the sky dome's units: 10^(−0.4 (S − 20)), S in V mag/arcsec² |
+| `texture` | file in `textures/` |
+| `description` | a few sentences about the object, for the engine's panel |
+| `credit`, `licence`, `source_url` | the image's credit line (to be shown with it), its licence and its page |
+| `stars_masked`, `astrometry_stars`, `astrometry_rms_px` | build diagnostics: foreground stars removed, Gaia stars the astrometry was fitted to, the fit's residual |
+
+Each texture is an 8-bit sRGB PNG, up to 2048 pixels on its long side, row 0 at the top. The pipeline:
+
+1. **Image:** a curated observatory photograph (ESO or NOIRLab, CC BY 4.0) where one is listed, otherwise DSS2 colour from CDS hips2fits. The observatory page gives the centre, field of view, orientation and credit.
+2. **Astrometry:** stars detected in the image are matched to Gaia DR3 (by voting on pair offsets), and the centre, scale and rotation are refitted (Gauss–Newton). The pages' values can be off by tens of pixels.
+3. **Stars out:** every Gaia star (G < 18) in the frame is masked, with a radius growing with its brightness, and filled from its surroundings (push–pull inpainting). The engine draws those stars itself.
+4. **Background out:** the 25th percentile of the border is subtracted.
+5. **Edges:** an elliptical window: 1 inside the ellipse at 3/4 of the image, falling smoothly to 0 at the ellipse touching its edges.
+6. **Brightness:** scaled so the total light equals the integrated `vmag`. The engine draws the cards additively at the stars' photometry, at physical brightness (unlike the dome's hydrogen layer, which it shows 10 times brighter).
+
+The sky dome's hydrogen layer is removed under each card with the same window, so a nebula's glow is not counted twice. Images are cached in `data/raw/nebulae/`.
+
+### `gaia_stars.scst`
+
+Gaia DR3's stars brighter than G = 12 that the catalogue lacks (about 3 million), in the `stars.scst` format (version 1, the same 20-byte records, ascending absolute magnitude). The engine draws them as points, like the catalogue's stars, but they are not part of the catalogue: no per-record files go with them, and they are never picked or labelled. With the sky dome holding only the light of fainter stars, the Milky Way is made of them.
+
+- **Duplicates:** a source that is a catalogue star is dropped, by its Gaia DR3 id (SIMBAD's cross-identifier in `stars.simbad.tsv`), or else by position (within 10″, with G within 1.5 mag of the star's V) for the catalogue stars SIMBAD gave no Gaia id.
+- **Distance:** Bailer-Jones et al. (2021): the photogeometric distance, else the geometric one, else 1 / parallax when it is good to 20 %. A source with none of these (about 1 %) is placed at the median distance of the sources of its magnitude, and flagged `1` (in this file: *distance estimated*), so its light is still there.
+- **Brightness:** V from G and BP − RP (Riello et al. 2021), as the catalogue's; the absolute magnitude from the distance, without extinction (as seen).
+- **Colour:** a blackbody at the Teff from BP − RP (Mucciarelli & Bellazzini 2020), reddened as seen.
+
+The query runs in 48 pieces (source_id ranges, one per HEALPix level-1 pixel) and joins `external.gaiaedr3_distance`. It is cached in `data/raw/gaia_stars/`.
+
+### `sky_labels.tsv`
+
+Names for the sky's large features that are not stars, placed on the sky dome: the Magellanic Clouds, M31 and M33, the large emission nebulae (Carina, North America, Rosette, Barnard's Loop, the Gum Nebula, ...), two supernova remnants and four dark clouds. A curated list of 26 in the pipeline (`enrich/sky_labels.py`); positions from SIMBAD.
+
+| Column | Meaning |
+|---|---|
+| `name` | Name shown |
+| `kind` | `galaxy`, `nebula` (emission), `remnant` (supernova) or `dark` (dust cloud) |
+| `ra_deg`, `dec_deg` | ICRS position of its centre (SIMBAD), degrees |
+| `size_deg` | Apparent extent (major axis), degrees |
+| `always` | `1`: named at any size (the galaxies); `0`: named once it is about 25 points across on screen |
+| `simbad_id` | SIMBAD's main identifier |
+
+The engine draws a name at the feature's direction on the dome's sphere, so it stays on its glow, and moves it within the feature or leaves it out rather than cover a star's, body's or nebula's name. SIMBAD's answer is cached in `data/raw/sky_labels/`.
+
+### `sky_dome.scsk` (version 2, little-endian)
+
+The diffuse light behind the stars, as a Galactic longitude–latitude map:
+
+- **RGB, the faint stars:** the unresolved light of the stars the catalogue does not hold: every Gaia DR3 source with G at or above the cut, summed in bins of 0.2°. The cut is 12 when `gaia_stars.scst` holds the brighter stars as points, else 9 (the catalogue is nearly complete to about V = 9). The Milky Way band, the bulge, the dust lanes (fewer stars behind dust), the Magellanic Clouds and M31's core all come from star counts, and nothing is counted twice.
+- **A, glowing hydrogen:** Finkbeiner's (2003) composite all-sky H-alpha map (WHAM, VTSS and SHASSA, stars removed, 6′ resolution), in the same brightness units. Its colour is in the header.
+
+The engine draws it behind the stars, at the stars' photometry.
+
+The header is 48 bytes: magic `"SCSK"`, u16 version = 2, u16 header size = 48, u32 width, u32 height, f32 `mag_zero`, f32 `mag_min`, f32 × 3 `emission_rgb`, then 12 reserved bytes. (Version 1 had a 32-byte header that ended after `mag_min`, and no hydrogen layer.)
 
 | Field | Meaning |
 |---|---|
 | `width`, `height` | texels (1800 × 900 for 0.2° bins) |
 | `mag_zero` | surface brightness, V mag/arcsec², of a texel value of 1 (20) |
 | `mag_min` | the Gaia G cut: only sources this faint or fainter are summed |
+| `emission_rgb` | the hydrogen glow's colour, linear sRGB with the brightest channel 1: H-alpha plus H-beta at the recombination ratio (1 : 1/2.86 in energy), through the CIE 1931 colour-matching functions |
 
-Then `width × height` texels of 4 half floats (RGBA, 8 bytes), row by row. Row 0 is the southernmost (b from −90°), column 0 starts at l = 0°, increasing with l; texel centres are at (i + ½) and (j + ½) bin widths. RGB is linear sRGB: the colour of a blackbody at the bin's temperature (from its summed BP − RP, Mucciarelli & Bellazzini 2020), with the brightest channel equal to 10^(−0.4 (S_V − mag_zero)), where S_V is the bin's V surface brightness (G converted with Riello et al. 2021's G − V). Alpha is 0. The map is lightly smoothed (Gaussian, σ = 0.8 bins).
+Then `width × height` texels of 4 half floats (RGBA, 8 bytes), row by row. Row 0 is the southernmost (b from −90°), column 0 starts at l = 0°, increasing with l; texel centres are at (i + ½) and (j + ½) bin widths.
 
-The Gaia query runs in 48 pieces (source_id ranges, one per HEALPix level-1 pixel; a piece the archive times out on is split in four), cached in `data/raw/gaia_sky/`.
+- **RGB** is linear sRGB: the colour of a blackbody at the bin's temperature (from its summed BP − RP, Mucciarelli & Bellazzini 2020), with the brightest channel equal to 10^(−0.4 (S_V − mag_zero)), where S_V is the bin's V surface brightness (G converted with Riello et al. 2021's G − V). Lightly smoothed (Gaussian, σ = 0.8 bins).
+- **A** is the hydrogen glow in the same units, 10^(−0.4 (S − mag_zero)), with S its V-equivalent surface brightness: the illuminance of its H-alpha and H-beta (683 lm/W times the eye's response) over that of a V = 0 star (2.54 × 10⁻⁶ lux). One Rayleigh is about 31.7 mag/arcsec², so only the brightest regions (thousands of Rayleighs, about 22 mag/arcsec²) approach the Milky Way's glow, as to the eye. The engine shows it 10 times brighter than that, more like a long exposure, and draws the whole dome at its real colour (saturation 1). Each texel is the mean of 3 × 3 samples of the map.
+
+The Gaia query runs in 48 pieces (source_id ranges, one per HEALPix level-1 pixel; a piece the archive is slow on is split in four), cached in `data/raw/gaia_sky/`. The H-alpha map (`lambda_halpha_fwhm06_0512.fits`, from NASA LAMBDA) is cached in `data/raw/halpha/`.
 
 ## Planned (not yet implemented)
 

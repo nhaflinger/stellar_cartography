@@ -9,6 +9,10 @@ cut and rebuilds this.
 The Milky Way band, the bulge, the dust lanes (fewer stars behind dust), the Magellanic Clouds and
 the bright part of M31 all come out of the star counts; nothing is painted.
 
+Glowing hydrogen: Finkbeiner's (2003) composite all-sky H-alpha map (WHAM, VTSS, SHASSA; stars
+removed, 6' resolution) adds the emission nebulae's glow, at its true brightness to the eye (one
+Rayleigh is about 32 mag/arcsec^2), coloured as H-alpha plus H-beta at the recombination ratio.
+
 Writes sky_dome.scsk (spec in docs/data-format.md). The query runs in 48 pieces (source_id ranges,
 one per HEALPix level-1 pixel), each a few seconds on the Gaia archive, cached in data/raw/gaia_sky/.
 """
@@ -23,8 +27,10 @@ from .. import color
 from . import net
 
 GAIA_TAP = "https://gea.esac.esa.int/tap-server/tap/sync"
+HALPHA_URL = "https://lambda.gsfc.nasa.gov/data/foregrounds/halpha/lambda_halpha_fwhm06_0512.fits"
 ATTRIBUTION = ("Sky dome: ESA Gaia DR3 (Gaia Collaboration, Vallenari et al. 2023), processed by the Gaia "
-               "DPAC; summed in Galactic bins. Licence CC BY-SA 3.0 IGO.")
+               "DPAC; summed in Galactic bins. Licence CC BY-SA 3.0 IGO. H-alpha: Finkbeiner 2003 (ApJS 146, "
+               "407), from WHAM, VTSS and SHASSA, via NASA LAMBDA.")
 
 # Gaia DR3 photometric zero points (Riello et al. 2021), VEGAMAG.
 ZP_G, ZP_BP, ZP_RP = 25.6874, 25.3385, 24.7479
@@ -32,7 +38,15 @@ SOURCE_ID_PER_L12 = 2 ** 35          # source_id = HEALPix level-12 nested index
 L1_PIXELS, L12_PER_L1 = 48, 4 ** 11
 MAXREC = 1_000_000                   # rows per answer (the archive's default is 50,000)
 MAG_ZERO = 20.0                      # a texel value of 1 is 20 mag/arcsec^2 (V)
-MAGIC, VERSION, HEADER = b"SCSK", 1, 32
+MAGIC, VERSION, HEADER = b"SCSK", 2, 48
+
+# H-alpha photometry. One Rayleigh is 10^6 / 4pi photons cm^-2 s^-1 sr^-1; at 656.3 nm that is
+# 5.66e-21 W m^-2 per arcsec^2. H-beta comes with it at the recombination (case B) ratio, 1/2.86
+# in energy. Their illuminance (683 lm/W times the eye's response) over that of a V = 0 star
+# (2.54e-6 lux) gives the V-equivalent surface brightness.
+RAYLEIGH_W_M2_ARCSEC2 = 1e6 / (4 * np.pi) * 1e4 * (6.62607e-34 * 2.99792458e8 / 656.28e-9) / 4.2545170e10
+HBETA_PER_HALPHA = 1 / 2.86
+LUX_V0 = 2.54e-6
 
 
 def _query(lo12: int, hi12: int, mag_min: float, bins_per_deg: int) -> str:
@@ -49,7 +63,7 @@ def _fetch_piece(name: str, lo12: int, hi12: int, mag_min: float, bins_per_deg: 
     plane; a few seconds is usual) is split in four and fetched piece by piece."""
     path = net.raw_dir("gaia_sky") / f"g{mag_min:g}_b{bins_per_deg}_{name}.csv"
     q = _query(lo12, hi12, mag_min, bins_per_deg)
-    split = hi12 - lo12 >= 4 and not path.exists() and (path.parent / f"{path.stem}-0.csv").exists() and not refetch
+    split = hi12 - lo12 >= 4 and not path.exists() and any(path.parent.glob(f"{path.stem}-0*.csv")) and not refetch
     try:
         if split:  # fetched in pieces before
             raise net.ServiceError("timed out before")
@@ -107,8 +121,152 @@ def g_minus_v(c) -> np.ndarray:
     return -0.02704 + 0.01424 * c - 0.2156 * c ** 2 + 0.01426 * c ** 3
 
 
-def make_dome(t: pd.DataFrame, bins_per_deg: int) -> tuple[np.ndarray, dict]:
-    """(H, W, 4) float32, linear RGB with the brightest channel = 10^(-0.4 (S_V - MAG_ZERO)); row 0 is b = -90."""
+# ---- H-alpha ------------------------------------------------------------------------------
+
+def read_healpix_fits(path: Path) -> tuple[int, str, np.ndarray]:
+    """A HEALPix map in a FITS binary table of one float column -> (nside, ordering, values)."""
+    data = path.read_bytes()
+    cards: dict[str, str] = {}
+    pos, hdu = 0, 0
+    while True:  # walk the headers (2880-byte blocks of 80-character cards) to the first table
+        block_cards = {}
+        while True:
+            block = data[pos:pos + 2880].decode("ascii")
+            pos += 2880
+            ended = False
+            for i in range(0, 2880, 80):
+                card = block[i:i + 80]
+                key = card[:8].strip()
+                if key == "END":
+                    ended = True
+                    break
+                if card[8:10] == "= ":
+                    block_cards[key] = card[10:].split("/")[0].strip().strip("'").strip()
+            if ended:
+                break
+        if hdu > 0 and block_cards.get("XTENSION") == "BINTABLE":
+            cards = block_cards
+            break
+        size = int(block_cards.get("NAXIS1", 0)) * int(block_cards.get("NAXIS2", 0)) if int(block_cards.get("NAXIS", 0)) else 0
+        pos += -(-size // 2880) * 2880
+        hdu += 1
+    if cards.get("TFIELDS") != "1" or not cards.get("TFORM1", "").endswith("E"):
+        raise ValueError(f"{path.name}: expected one float column")
+    rows, width = int(cards["NAXIS2"]), int(cards["NAXIS1"])
+    values = np.frombuffer(data, ">f4", count=rows * width // 4, offset=pos).astype(np.float64)
+    return int(cards["NSIDE"]), cards["ORDERING"].upper(), values
+
+
+def _spread_bits(v: np.ndarray, bits: int) -> np.ndarray:
+    out = np.zeros_like(v)
+    for k in range(bits):
+        out |= ((v >> k) & 1) << (2 * k)
+    return out
+
+
+def ang2pix_nest(nside: int, theta: np.ndarray, phi: np.ndarray) -> np.ndarray:
+    """HEALPix nested pixel index of colatitude theta, longitude phi (radians); Gorski et al. 2005."""
+    order = int(np.log2(nside))
+    z = np.cos(theta)
+    za = np.abs(z)
+    tt = np.mod(phi, 2 * np.pi) / (0.5 * np.pi)  # [0, 4)
+    face = np.empty(z.shape, np.int64)
+    ix = np.empty(z.shape, np.int64)
+    iy = np.empty(z.shape, np.int64)
+
+    eq = za <= 2.0 / 3.0
+    t1 = nside * (0.5 + tt[eq])
+    t2 = nside * z[eq] * 0.75
+    jp = (t1 - t2).astype(np.int64)
+    jm = (t1 + t2).astype(np.int64)
+    ifp, ifm = jp >> order, jm >> order
+    face[eq] = np.where(ifp == ifm, ifp | 4, np.where(ifp < ifm, ifp, ifm + 8))
+    ix[eq] = jm & (nside - 1)
+    iy[eq] = nside - (jp & (nside - 1)) - 1
+
+    pol = ~eq
+    ntt = np.minimum(tt[pol].astype(np.int64), 3)
+    tp = tt[pol] - ntt
+    tmp = nside * np.sqrt(3.0 * (1.0 - za[pol]))
+    jp = np.minimum((tp * tmp).astype(np.int64), nside - 1)
+    jm = np.minimum(((1.0 - tp) * tmp).astype(np.int64), nside - 1)
+    north = z[pol] >= 0
+    face[pol] = np.where(north, ntt, ntt + 8)
+    ix[pol] = np.where(north, nside - jm - 1, jp)
+    iy[pol] = np.where(north, nside - jp - 1, jm)
+    return face * nside * nside + _spread_bits(ix, order) + (_spread_bits(iy, order) << 1)
+
+
+def emission_color() -> tuple[np.ndarray, float]:
+    """(linear sRGB of H-alpha + H-beta, brightest channel 1; V flux per arcsec^2 of one Rayleigh,
+    relative to a V = 0 star)."""
+    lam = np.array([656.28, 486.13])
+    energy = np.array([1.0, HBETA_PER_HALPHA])
+    x, y, z = color._cie_cmf(lam)
+    xyz = np.array([x @ energy, y @ energy, z @ energy])
+    rgb = np.clip(color._XYZ_TO_LINEAR_SRGB @ xyz, 0.0, None)
+    lux = 683.0 * RAYLEIGH_W_M2_ARCSEC2 * float(y @ energy)
+    return rgb / rgb.max(), lux / LUX_V0
+
+
+def halpha_layer(raw: Path, refetch: bool, W: int, H: int) -> np.ndarray:
+    """(H, W) H-alpha intensity in Rayleighs on the dome's grid (mean of 3x3 samples per texel)."""
+    path = net.cached(raw / HALPHA_URL.rsplit("/", 1)[1], lambda: net.get(HALPHA_URL, timeout=600), refetch)
+    nside, ordering, values = read_healpix_fits(path)
+    if ordering != "NESTED":
+        raise ValueError(f"{path.name}: expected NESTED ordering, got {ordering}")
+    out = np.zeros((H, W))
+    sub = (np.arange(3) + 0.5) / 3
+    for fy in sub:
+        b = np.radians(-90.0 + (np.arange(H) + fy) * 180.0 / H)
+        for fx in sub:
+            l = np.radians((np.arange(W) + fx) * 360.0 / W)
+            ll, bb = np.meshgrid(l, b)
+            out += values[ang2pix_nest(nside, 0.5 * np.pi - bb, ll)]
+    return np.clip(out / 9.0, 0.0, None)  # the composite has slightly negative noise in empty sky
+
+
+def mask_nebulae(halpha: np.ndarray, nebulae: pd.DataFrame) -> int:
+    """Remove each nebula card's patch from the hydrogen glow (with the card's own soft edge), so its
+    light is drawn once: by the card. Returns the texels touched."""
+    from . import nebulae as neb
+    from ..coords import A_G
+
+    H, W = halpha.shape
+    touched = 0
+    for _, r in nebulae.iterrows():
+        place = {"ra": r["ra_deg"], "dec": r["dec_deg"], "width_arcmin": r["width_arcmin"],
+                 "height_arcmin": r["height_arcmin"], "north_deg": r["north_deg"]}
+        g = A_G @ _unit(r["ra_deg"], r["dec_deg"])
+        l0, b0 = np.degrees(np.arctan2(g[1], g[0])) % 360, np.degrees(np.arcsin(g[2]))
+        reach = 0.75 * np.hypot(r["width_arcmin"], r["height_arcmin"]) / 60 + 360 / W
+        rows = np.nonzero(np.abs(-90 + (np.arange(H) + 0.5) * 180 / H - b0) <= reach)[0]
+        span = min(180.0, reach / max(np.cos(np.radians(min(abs(b0) + reach, 89.9))), 1e-3))
+        cols = np.nonzero(np.abs(((np.arange(W) + 0.5) * 360 / W - l0 + 180) % 360 - 180) <= span)[0]
+        if not len(rows) or not len(cols):
+            continue
+        ll, bb = np.meshgrid(np.radians((cols + 0.5) * 360 / W), np.radians(-90 + (rows + 0.5) * 180 / H))
+        gal = np.stack([np.cos(bb) * np.cos(ll), np.cos(bb) * np.sin(ll), np.sin(bb)], axis=-1)
+        icrs = gal @ A_G                       # A_G is a rotation: its transpose maps back
+        ra = np.degrees(np.arctan2(icrs[..., 1], icrs[..., 0])) % 360
+        dec = np.degrees(np.arcsin(np.clip(icrs[..., 2], -1, 1)))
+        w, h = 1000.0, 1000.0 * r["height_arcmin"] / r["width_arcmin"]
+        x, y = neb.sky_to_pixel(ra, dec, place, w, h)
+        u, v = x / w, y / h
+        win = neb.window(u, v)
+        halpha[np.ix_(rows, cols)] *= 1.0 - win
+        touched += int((win > 0).sum())
+    return touched
+
+
+def _unit(ra_deg: float, dec_deg: float) -> np.ndarray:
+    a, d = np.radians(ra_deg), np.radians(dec_deg)
+    return np.array([np.cos(d) * np.cos(a), np.cos(d) * np.sin(a), np.sin(d)])
+
+
+def make_dome(t: pd.DataFrame, bins_per_deg: int, halpha: np.ndarray | None = None) -> tuple[np.ndarray, dict]:
+    """(H, W, 4) float32: linear RGB with the brightest channel = 10^(-0.4 (S_V - MAG_ZERO)) (the
+    stars), alpha the same for the hydrogen glow (halpha, Rayleighs); row 0 is b = -90."""
     W, H = 360 * bins_per_deg, 180 * bins_per_deg
     g = np.zeros((H, W)); bp = np.zeros((H, W)); rp = np.zeros((H, W))
     il = t["il"].to_numpy(int) % W
@@ -138,12 +296,18 @@ def make_dome(t: pd.DataFrame, bins_per_deg: int) -> tuple[np.ndarray, dict]:
     stats = {"width": W, "height": H, "sources": int(t["n"].sum()),
              "sb_v_median": round(float(np.median(sb[np.isfinite(sb)])), 2),
              "sb_v_brightest": round(float(sb.min()), 2)}
+    if halpha is not None:
+        _, per_rayleigh = emission_color()
+        img[..., 3] = halpha * per_rayleigh * 10 ** (0.4 * MAG_ZERO)
+        stats["halpha_max_r"] = round(float(halpha.max()), 1)
+        stats["halpha_brightest_sb"] = round(float(-2.5 * np.log10(halpha.max() * per_rayleigh)), 2)
     return img, stats
 
 
 def write(path: Path, img: np.ndarray, mag_min: float) -> None:
     H, W, _ = img.shape
-    header = struct.pack("<4sHHIIff8x", MAGIC, VERSION, HEADER, W, H, MAG_ZERO, mag_min)
+    rgb, _ = emission_color()
+    header = struct.pack("<4sHHIIff3f12x", MAGIC, VERSION, HEADER, W, H, MAG_ZERO, mag_min, *rgb)
     assert len(header) == HEADER
     tmp = path.with_suffix(".part")
     with open(tmp, "wb") as f:
@@ -154,9 +318,15 @@ def write(path: Path, img: np.ndarray, mag_min: float) -> None:
 
 def build(build_dir: Path, refetch: bool, mag_min: float = 9.0, bins_per_deg: int = 5) -> dict:
     t = fetch(mag_min, bins_per_deg, refetch)
-    img, stats = make_dome(t, bins_per_deg)
+    halpha = halpha_layer(net.raw_dir("halpha"), refetch, 360 * bins_per_deg, 180 * bins_per_deg)
+    masked = 0
+    if (build_dir / "nebulae.tsv").exists():
+        masked = mask_nebulae(halpha, pd.read_csv(build_dir / "nebulae.tsv", sep="\t"))
+    img, stats = make_dome(t, bins_per_deg, halpha)
+    stats["halpha_texels_left_to_nebulae"] = masked
     write(build_dir / "sky_dome.scsk", img, mag_min)
     stats["mag_min_g"] = mag_min
     print(f"  sky dome {stats['width']}x{stats['height']}: {stats['sources']:,} Gaia sources, "
-          f"median {stats['sb_v_median']} V mag/arcsec^2, brightest {stats['sb_v_brightest']}")
+          f"median {stats['sb_v_median']} V mag/arcsec^2, brightest {stats['sb_v_brightest']}; H-alpha up to "
+          f"{stats['halpha_max_r']} R ({stats['halpha_brightest_sb']} mag/arcsec^2)")
     return stats
