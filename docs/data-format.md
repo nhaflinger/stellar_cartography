@@ -15,6 +15,7 @@ The pipeline writes one directory per build, e.g. `data/build/hyg41/`:
 | `doubles.tsv` | *Enrichment:* double-star pairs of each star's system (WDS), with orbits (ORB6) |
 | `solar_system.tsv` | *Enrichment:* the Sun's planets, dwarf planets, notable small bodies and moons |
 | `exoplanet_styles.tsv` | *Enrichment:* the illustrative look of each kind of exoplanet (`planet_class`) |
+| `sky_dome.scsk` | *Enrichment:* the sky dome: the glow of the stars fainter than the catalogue (Gaia DR3), a Galactic map |
 | `textures/` | *Enrichment:* global image maps of Solar System bodies, and the exoplanet style maps |
 | `shapes/` | *Enrichment:* shape models (meshes) of irregular Solar System bodies |
 | `stars.parquet` | Full canonical table, including stars with no distance (tooling only) |
@@ -313,6 +314,22 @@ There are 41, from the PDS Small Bodies Node and JAXA:
 Grid models (a radius on a latitude–longitude grid) become a closed mesh with one vertex at each pole. Their longitudes are read east- or west-positive as each source states (Stooke: west for planetary satellites, east for asteroids and comets). Deimos's west-positive longitudes are assumed.
 
 The planets' and the Moon's maps are Solar System Scope's 2k maps. The moons', dwarf planets' and asteroids' maps (`<id>_map.jpg`, at most 2048 × 1024) are made from the USGS Astrogeology and NASA/JPL mission mosaics (Voyager, Galileo, Cassini, New Horizons, Dawn, Viking): shifted to the longitude convention above, unimaged areas filled with the imaged surface's mean, and each band scaled so the area-weighted mean is the body's photometric mean colour (which tints the greyscale mosaics). Voyager saw only the southern hemispheres of Uranus's moons and of Triton, and New Horizons could not see Pluto's and Charon's far south (then in winter night); the rest is that flat mean. Titan has none: its surface maps are taken in the infrared, through haze the eye cannot see past.
+
+### `sky_dome.scsk` (version 1, little-endian)
+
+The unresolved light of the stars the catalogue does not hold: every Gaia DR3 source with G at or above the cut (9 by default; the catalogue is nearly complete to about V = 9), summed in bins of 0.2° in Galactic longitude and latitude. The engine draws it behind the stars, at the stars' photometry, so the Milky Way band, the bulge, the dust lanes (fewer stars behind dust), the Magellanic Clouds and M31's core all come from star counts and nothing is counted twice. A build with more stars (Gaia as points) raises the cut and rebuilds it.
+
+The header is 32 bytes: magic `"SCSK"`, u16 version = 1, u16 header size = 32, u32 width, u32 height, f32 `mag_zero`, f32 `mag_min`, then 8 reserved bytes.
+
+| Field | Meaning |
+|---|---|
+| `width`, `height` | texels (1800 × 900 for 0.2° bins) |
+| `mag_zero` | surface brightness, V mag/arcsec², of a texel value of 1 (20) |
+| `mag_min` | the Gaia G cut: only sources this faint or fainter are summed |
+
+Then `width × height` texels of 4 half floats (RGBA, 8 bytes), row by row. Row 0 is the southernmost (b from −90°), column 0 starts at l = 0°, increasing with l; texel centres are at (i + ½) and (j + ½) bin widths. RGB is linear sRGB: the colour of a blackbody at the bin's temperature (from its summed BP − RP, Mucciarelli & Bellazzini 2020), with the brightest channel equal to 10^(−0.4 (S_V − mag_zero)), where S_V is the bin's V surface brightness (G converted with Riello et al. 2021's G − V). Alpha is 0. The map is lightly smoothed (Gaussian, σ = 0.8 bins).
+
+The Gaia query runs in 48 pieces (source_id ranges, one per HEALPix level-1 pixel; a piece the archive times out on is split in four), cached in `data/raw/gaia_sky/`.
 
 ## Planned (not yet implemented)
 

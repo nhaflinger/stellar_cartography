@@ -4,6 +4,7 @@
 #include <functional>
 #include <memory>
 
+#include "data/SkyDome.h"
 #include "data/StarCatalog.h"
 #include "render/Bloom.h"
 #include "render/ResolvedStars.h"
@@ -27,6 +28,12 @@ struct StarRenderSettings {
     float bloomStrength = 0.6f;    // how much of the (thresholded) blurred light is added back
     float bloomFalloff = 0.4f;     // glow wings: weight of each coarser bloom level
     float bloomThreshold = 2.0f;   // only light brighter than this glows (no haze from faint stars)
+
+    // The sky dome: the glow of the stars fainter than the catalogue, at the stars' own photometry
+    // (so the exposure and auto-gain apply to it alike).
+    bool skyDome = true;
+    float skyStrength = 1.0f;      // 1 = physical
+    float skyRadiusPc = 4000.0f;   // seen as a sphere this size around the Sun: parallax on long trips
 };
 
 // Draws a star catalog into an HDR target with additive point sprites, then tone-maps to output.
@@ -42,6 +49,9 @@ public:
     // render() must then be given a view from the same eye.
     void updateMoving(const data::StarCatalog& catalog, const DVec3& eye, const std::function<DVec3(uint32_t)>& position);
     uint32_t starCount() const { return fixedCount_; }
+    // The sky dome's map (data::SkyDome); without one, none is drawn.
+    void setSkyDome(const data::SkyDome& dome);
+    bool hasSkyDome() const { return skyTex_ != nullptr; }
 
     // magReferenceOffset is added to settings.magReference (used for zoom-dependent auto gain).
     // resolved: stars currently drawn as disks (may be null). timeSeconds animates surfaces.
@@ -59,6 +69,9 @@ private:
     std::unique_ptr<rhi::RenderPipeline> starPipeline_;
     std::unique_ptr<rhi::RenderPipeline> tonemapPipeline_;
     std::unique_ptr<rhi::RenderPipeline> surfacePipeline_;
+    std::unique_ptr<rhi::RenderPipeline> skyPipeline_;
+    std::unique_ptr<rhi::Texture> skyTex_;
+    float skyMagZero_ = 20.0f;
     std::array<std::unique_ptr<rhi::Buffer>, 3> surfaceRing_;
     std::unique_ptr<rhi::Texture> granulation_;  // 3D, tileable: convection cells for star surfaces
     size_t surfaceRingIndex_ = 0;

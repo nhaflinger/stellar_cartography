@@ -485,3 +485,26 @@ def test_stirred_bands_keep_mean_and_are_deterministic():
     area = np.cos(np.radians(90 - (np.arange(64) + 0.5) * 180 / 64))[:, None]
     assert np.allclose(a, b)
     assert abs(float((a * area).sum() / (area.sum() * 128)) - 1.0) < 1e-6
+
+
+def test_sky_dome_surface_brightness():
+    """A bin holding one V = 10 star of BP-RP ~ 0.8 has the surface brightness 10 + 2.5 log10(area)."""
+    import numpy as np
+    import pandas as pd
+    from sc_pipeline.enrich import sky
+
+    c = 0.8
+    g_mag = 10.0 + sky.g_minus_v(c)
+    g = 10 ** (-0.4 * (g_mag - sky.ZP_G))
+    rp = 1.0
+    bp = rp * 10 ** (-0.4 * (c - (sky.ZP_BP - sky.ZP_RP)))
+    W, H = 360, 180
+    il, ib = np.meshgrid(np.arange(W), np.arange(H))  # every 1-deg bin holds the same star: uniform
+    t = pd.DataFrame({"il": il.ravel(), "ib": ib.ravel(), "n": 1, "g": g, "bp": bp, "rp": rp})
+    img, stats = sky.make_dome(t, 1)
+    j = 90  # the equator: bin area 1 deg x (sin 1 deg) rad
+    area = np.radians(1.0) * np.sin(np.radians(1.0)) * (180 / np.pi * 3600) ** 2
+    expected = 10.0 + 2.5 * np.log10(area)
+    got = sky.MAG_ZERO - 2.5 * np.log10(img[j, 100, :3].max())
+    assert abs(got - expected) < 0.02
+    assert img[..., 3].max() == 0

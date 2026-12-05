@@ -22,6 +22,7 @@ add_executable(stellar
     src/app/StarSearch.cpp
     src/app/main.cpp
     src/data/Labels.cpp
+    src/data/SkyDome.cpp
     src/data/SolarSystem.cpp
     src/data/ExoPlanets.cpp
     src/data/StarExtras.cpp
@@ -72,6 +73,7 @@ if(APPLE)
         ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Ribbon.metal
         ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Text.metal
         ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Lines.metal
+        ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Sky.metal
         ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Post.metal)
     set(SHADER_HEADERS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ShaderShared.h)
     set(METALLIB ${CMAKE_CURRENT_BINARY_DIR}/shaders.metallib)

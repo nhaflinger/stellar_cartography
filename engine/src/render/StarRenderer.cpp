@@ -114,6 +114,14 @@ StarRenderer::StarRenderer(rhi::Device& device, rhi::PixelFormat outputFormat) :
         .topology = rhi::PrimitiveTopology::Triangle,
         .debugName = "star surfaces",
     });
+    skyPipeline_ = device_.createRenderPipeline({
+        .vertexEntry = "fullscreenVertex",
+        .fragmentEntry = "skyFragment",
+        .colorFormat = rhi::PixelFormat::RGBA16Float,
+        .blend = rhi::BlendMode::Additive,
+        .topology = rhi::PrimitiveTopology::Triangle,
+        .debugName = "sky dome",
+    });
     tonemapPipeline_ = device_.createRenderPipeline({
         .vertexEntry = "fullscreenVertex",
         .fragmentEntry = "tonemapFragment",
@@ -122,6 +130,18 @@ StarRenderer::StarRenderer(rhi::Device& device, rhi::PixelFormat outputFormat) :
         .topology = rhi::PrimitiveTopology::Triangle,
         .debugName = "tonemap",
     });
+}
+
+void StarRenderer::setSkyDome(const data::SkyDome& dome) {
+    skyTex_.reset();
+    if (dome.empty()) return;
+    skyTex_ = device_.createTexture({.width = dome.width,
+                                     .height = dome.height,
+                                     .mipmapped = true,
+                                     .format = rhi::PixelFormat::RGBA16Float,
+                                     .debugName = "sky dome"});
+    device_.uploadTexture(skyTex_.get(), dome.rgba.data(), size_t(dome.width) * 8);
+    skyMagZero_ = dome.magZero;
 }
 
 void StarRenderer::setCatalog(const data::StarCatalog& catalog, uint32_t movingFirst) {
@@ -197,6 +217,29 @@ void StarRenderer::render(rhi::CommandList& cmd, const View& view, rhi::Texture*
     u.saturation = settings.saturation;
 
     cmd.beginRenderPass({.colorTarget = hdr_.get(), .load = rhi::LoadOp::Clear, .clear = {0, 0, 0, 0}, .label = "stars and surfaces"});
+    if (settings.skyDome && skyTex_) {
+        // Photometry as the star points': a point of flux F holds F x pi size^2 / 24 of light (see
+        // starPointEnergy), so a pixel holds its solid angle's flux times the same factor.
+        SkyUniforms k{};
+        const double th = std::tan(0.5 * double(view.fovY)), ta = th * double(view.width) / double(view.height);
+        const double cx[4] = {-1, 1, -1, 1}, cy[4] = {-1, -1, 1, 1};
+        for (int i = 0; i < 4; ++i) {
+            const DVec3 r = view.forward + view.right * (cx[i] * ta) + view.up * (cy[i] * th);
+            k.rayCorner[i] = {float(r.x), float(r.y), float(r.z), 0.0f};
+        }
+        k.eye = {float(view.eye.x), float(view.eye.y), float(view.eye.z), settings.skyRadiusPc};
+        const float pixelArcsec = view.fovY / float(output->height()) * 206264.8f;
+        const float size = settings.pointSizeMin * view.pixelScale;
+        k.scale = std::pow(10.0f, -0.4f * (skyMagZero_ - u.magReference)) * settings.exposure * pixelArcsec * pixelArcsec *
+                  3.14159265f * size * size / 24.0f * settings.skyStrength;
+        k.saturation = settings.saturation;
+        k.viewportWidth = float(output->width());
+        k.viewportHeight = float(output->height());
+        cmd.setPipeline(skyPipeline_.get());
+        cmd.setBytes(rhi::ShaderStage::Fragment, 0, &k, sizeof k);
+        cmd.setTexture(rhi::ShaderStage::Fragment, 0, skyTex_.get());
+        cmd.draw(rhi::PrimitiveTopology::Triangle, 3);
+    }
     if (stars_) {
         cmd.setPipeline(starPipeline_.get());
         cmd.setBuffer(rhi::ShaderStage::Vertex, kStarBufRecords, stars_.get());

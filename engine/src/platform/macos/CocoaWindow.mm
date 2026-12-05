@@ -164,6 +164,11 @@ static int keyFor(NSEvent* e) {
     *_closeFlag = true;
     return NO;
 }
+// Full screen is only for the F key (toggleFullscreen): once out of it, the window goes back to
+// having no full-screen mode, so its green button zooms (fills the screen) instead.
+- (void)windowDidExitFullScreen:(NSNotification*)n {
+    ((NSWindow*)n.object).collectionBehavior = NSWindowCollectionBehaviorFullScreenNone;
+}
 // Focus left mid-drag: the button-up goes elsewhere, so let go of the buttons here.
 - (void)windowDidResignKey:(NSNotification*)n {
     if (_input) _input->leftDown = _input->rightDown = false;
@@ -194,6 +199,8 @@ public:
         window_.releasedWhenClosed = NO;
         window_.title = [NSString stringWithUTF8String:d.title.c_str()];
         window_.delegate = delegate_;
+        // The green button zooms; full screen is a command of its own (toggleFullscreen).
+        window_.collectionBehavior = NSWindowCollectionBehaviorFullScreenNone;
         window_.backgroundColor = NSColor.blackColor;
         view_ = [[SCView alloc] initWithFrame:rect];
         view_.input = &input_;
@@ -234,7 +241,10 @@ public:
     uint32_t pixelHeight() const override { return (uint32_t)(view_.bounds.size.height * contentScale()); }
     float contentScale() const override { return (float)window_.backingScaleFactor; }
     void setTitle(const std::string& t) override { window_.title = [NSString stringWithUTF8String:t.c_str()]; }
-    void toggleFullscreen() override { [window_ toggleFullScreen:nil]; }
+    void toggleFullscreen() override {
+        if (!isFullscreen()) window_.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;  // allowed for now
+        [window_ toggleFullScreen:nil];
+    }
     bool isFullscreen() const override { return (window_.styleMask & NSWindowStyleMaskFullScreen) != 0; }
     double refreshInterval() const override {
         NSScreen* screen = window_.screen ?: NSScreen.mainScreen;
