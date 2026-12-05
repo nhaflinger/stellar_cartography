@@ -226,37 +226,91 @@ def halpha_layer(raw: Path, refetch: bool, W: int, H: int) -> np.ndarray:
     return np.clip(out / 9.0, 0.0, None)  # the composite has slightly negative noise in empty sky
 
 
-def mask_nebulae(halpha: np.ndarray, nebulae: pd.DataFrame) -> int:
-    """Remove each nebula card's patch from the hydrogen glow (with the card's own soft edge), so its
-    light is drawn once: by the card. Returns the texels touched."""
+def card_grid(place: dict, H: int, W: int, reach_r: float = 1.0):
+    """The dome texels (rows, cols) near a card, with the card's window there (its soft edge, as
+    nebulae.window) and the window radius (1 at the ellipse touching the card's edges); out to
+    reach_r of that. None if the card misses the grid."""
     from . import nebulae as neb
     from ..coords import A_G
 
+    g = A_G @ _unit(place["ra"], place["dec"])
+    l0, b0 = np.degrees(np.arctan2(g[1], g[0])) % 360, np.degrees(np.arcsin(g[2]))
+    reach = 0.75 * reach_r * np.hypot(place["width_arcmin"], place["height_arcmin"]) / 60 + 360 / W
+    rows = np.nonzero(np.abs(-90 + (np.arange(H) + 0.5) * 180 / H - b0) <= reach)[0]
+    span = min(180.0, reach / max(np.cos(np.radians(min(abs(b0) + reach, 89.9))), 1e-3))
+    cols = np.nonzero(np.abs(((np.arange(W) + 0.5) * 360 / W - l0 + 180) % 360 - 180) <= span)[0]
+    if not len(rows) or not len(cols):
+        return None
+    ll, bb = np.meshgrid(np.radians((cols + 0.5) * 360 / W), np.radians(-90 + (rows + 0.5) * 180 / H))
+    gal = np.stack([np.cos(bb) * np.cos(ll), np.cos(bb) * np.sin(ll), np.sin(bb)], axis=-1)
+    icrs = gal @ A_G                       # A_G is a rotation: its transpose maps back
+    ra = np.degrees(np.arctan2(icrs[..., 1], icrs[..., 0])) % 360
+    dec = np.degrees(np.arcsin(np.clip(icrs[..., 2], -1, 1)))
+    # Behind the tangent point (more than 90 degrees off) the projection folds: no window there.
+    front = icrs @ _unit(place["ra"], place["dec"]) > 0
+    w, h = 1000.0, 1000.0 * place["height_arcmin"] / place["width_arcmin"]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        x, y = neb.sky_to_pixel(ra, dec, place, w, h)
+    u, v = x / w, y / h
+    radius = np.where(front, np.hypot((u - 0.5) / 0.5, (v - 0.5) / 0.5), np.inf)
+    return rows, cols, np.where(front, neb.window(u, v), 0.0), radius
+
+
+def _place(r) -> dict:
+    return {"ra": r["ra_deg"], "dec": r["dec_deg"], "width_arcmin": r["width_arcmin"],
+            "height_arcmin": r["height_arcmin"], "north_deg": r["north_deg"]}
+
+
+def mask_nebulae(halpha: np.ndarray, nebulae: pd.DataFrame) -> int:
+    """Remove each card's patch from the hydrogen glow (with the card's own soft edge), so its
+    light is drawn once: by the card. Returns the texels touched."""
     H, W = halpha.shape
     touched = 0
     for _, r in nebulae.iterrows():
-        place = {"ra": r["ra_deg"], "dec": r["dec_deg"], "width_arcmin": r["width_arcmin"],
-                 "height_arcmin": r["height_arcmin"], "north_deg": r["north_deg"]}
-        g = A_G @ _unit(r["ra_deg"], r["dec_deg"])
-        l0, b0 = np.degrees(np.arctan2(g[1], g[0])) % 360, np.degrees(np.arcsin(g[2]))
-        reach = 0.75 * np.hypot(r["width_arcmin"], r["height_arcmin"]) / 60 + 360 / W
-        rows = np.nonzero(np.abs(-90 + (np.arange(H) + 0.5) * 180 / H - b0) <= reach)[0]
-        span = min(180.0, reach / max(np.cos(np.radians(min(abs(b0) + reach, 89.9))), 1e-3))
-        cols = np.nonzero(np.abs(((np.arange(W) + 0.5) * 360 / W - l0 + 180) % 360 - 180) <= span)[0]
-        if not len(rows) or not len(cols):
+        grid = card_grid(_place(r), H, W)
+        if grid is None:
             continue
-        ll, bb = np.meshgrid(np.radians((cols + 0.5) * 360 / W), np.radians(-90 + (rows + 0.5) * 180 / H))
-        gal = np.stack([np.cos(bb) * np.cos(ll), np.cos(bb) * np.sin(ll), np.sin(bb)], axis=-1)
-        icrs = gal @ A_G                       # A_G is a rotation: its transpose maps back
-        ra = np.degrees(np.arctan2(icrs[..., 1], icrs[..., 0])) % 360
-        dec = np.degrees(np.arcsin(np.clip(icrs[..., 2], -1, 1)))
-        w, h = 1000.0, 1000.0 * r["height_arcmin"] / r["width_arcmin"]
-        x, y = neb.sky_to_pixel(ra, dec, place, w, h)
-        u, v = x / w, y / h
-        win = neb.window(u, v)
+        rows, cols, win, _ = grid
         halpha[np.ix_(rows, cols)] *= 1.0 - win
         touched += int((win > 0).sum())
     return touched
+
+
+GALAXY_FLOOR = (1.0, 1.25)  # window radii of the ring that gives the Milky Way's level around a galaxy
+
+
+def _galaxy_split(img: np.ndarray, place: dict):
+    """(rows, cols, win, the dome's RGB there, the Milky Way's level around the card (RGB))."""
+    H, W, _ = img.shape
+    rows, cols, win, radius = card_grid(place, H, W, reach_r=GALAXY_FLOOR[1])
+    rgb = img[np.ix_(rows, cols)][..., :3]
+    ring = (radius >= GALAXY_FLOOR[0]) & (radius < GALAXY_FLOOR[1])
+    return rows, cols, win, rgb, np.median(rgb[ring], axis=0)
+
+
+def galaxy_excess(img: np.ndarray, place: dict, bins_per_deg: int) -> float:
+    """The V flux (relative to a V = 0 star) of a galaxy's glow in the dome: its light above the
+    Milky Way's level around it, under the card's window. A card holding this much light replaces
+    it exactly, once flatten_galaxies lowers the dome there."""
+    rows, cols, win, rgb, floor = _galaxy_split(img, place)
+    H = img.shape[0]
+    b_edges = np.radians(np.linspace(-90.0, 90.0, H + 1))
+    omega = (np.radians(1.0 / bins_per_deg) * np.diff(np.sin(b_edges)) * (180 / np.pi * 3600) ** 2)[rows]
+    lum = (rgb - floor) @ np.array([0.2126, 0.7152, 0.0722])
+    return float((lum * win * omega[:, None]).sum() * 10 ** (-0.4 * MAG_ZERO))
+
+
+def flatten_galaxies(img: np.ndarray, nebulae: pd.DataFrame) -> int:
+    """Under each galaxy card, lower the dome's starlight to the Milky Way's level around it (with
+    the card's soft edge): the card draws the galaxy. Returns the galaxies done."""
+    done = 0
+    for _, r in nebulae.iterrows():
+        if not int(r.get("galaxy", 0) or 0):
+            continue
+        rows, cols, win, rgb, floor = _galaxy_split(img, _place(r))
+        img[np.ix_(rows, cols, [0, 1, 2])] = rgb * (1.0 - win)[..., None] + floor * win[..., None]
+        done += 1
+    return done
 
 
 def _unit(ra_deg: float, dec_deg: float) -> np.ndarray:
@@ -319,11 +373,15 @@ def write(path: Path, img: np.ndarray, mag_min: float) -> None:
 def build(build_dir: Path, refetch: bool, mag_min: float = 9.0, bins_per_deg: int = 5) -> dict:
     t = fetch(mag_min, bins_per_deg, refetch)
     halpha = halpha_layer(net.raw_dir("halpha"), refetch, 360 * bins_per_deg, 180 * bins_per_deg)
-    masked = 0
-    if (build_dir / "nebulae.tsv").exists():
-        masked = mask_nebulae(halpha, pd.read_csv(build_dir / "nebulae.tsv", sep="\t"))
+    masked, galaxies = 0, 0
+    cards = pd.read_csv(build_dir / "nebulae.tsv", sep="\t") if (build_dir / "nebulae.tsv").exists() else None
+    if cards is not None:
+        masked = mask_nebulae(halpha, cards)
     img, stats = make_dome(t, bins_per_deg, halpha)
+    if cards is not None:
+        galaxies = flatten_galaxies(img, cards)
     stats["halpha_texels_left_to_nebulae"] = masked
+    stats["galaxies_left_to_cards"] = galaxies
     write(build_dir / "sky_dome.scsk", img, mag_min)
     stats["mag_min_g"] = mag_min
     print(f"  sky dome {stats['width']}x{stats['height']}: {stats['sources']:,} Gaia sources, "

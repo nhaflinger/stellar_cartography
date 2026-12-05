@@ -30,7 +30,7 @@ const std::vector<ControlGroup>& controlGroups() {
           {"A  D  Q  E", "Pan left / right / down / up"},
           {"1  2  3  4", "Sol / local 300 pc / top-down / Sun close-up"},
           {"Click", "Select a star or nebula: details"},
-          {"Double-click  /  C", "Travel there (a nebula: along Earth's line of sight, held on it)"},
+          {"Double-click  /  C", "Travel there (a nebula: along Earth's line of sight, held on it; a galaxy: the scope)"},
           {"T", "Travel style: reticle zoom-in / plotted route"},
           {"/", "Find a star or nebula by name (* ? wildcards)"}}},
         {"SCOPE",

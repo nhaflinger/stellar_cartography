@@ -320,7 +320,7 @@ void StarRenderer::render(rhi::CommandList& cmd, const View& view, rhi::Texture*
             nu.halfRight = {float(n.halfRight.x), float(n.halfRight.y), float(n.halfRight.z), 0.0f};
             nu.halfUp = {float(n.halfUp.x), float(n.halfUp.y), float(n.halfUp.z), 0.0f};
             nu.scale = scale * fade;
-            nu.occlusion = settings.nebulaOcclusion * fade;
+            nu.occlusion = n.galaxy ? 0.0f : settings.nebulaOcclusion * fade;
             cmd.setBytes(rhi::ShaderStage::Vertex, 0, &nu, sizeof nu);
             cmd.setBytes(rhi::ShaderStage::Fragment, 0, &nu, sizeof nu);
             cmd.setTexture(rhi::ShaderStage::Fragment, 0, card.texture.get());

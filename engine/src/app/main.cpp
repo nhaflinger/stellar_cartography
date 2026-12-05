@@ -315,7 +315,7 @@ std::vector<std::pair<ScreenRect, int>> drawNebulaLabels(TextRenderer& text, con
         const ScreenRect r{x, y - text.font().ascent, x + text.measure(s), y + text.font().descent};
         return std::none_of(blocked.begin(), blocked.end(), [&](const ScreenRect& b) { return b.overlaps(r); });
     };
-    const Rgba8 kName{236, 172, 212, 255}, kCredit{180, 160, 190, 220};
+    const Rgba8 kName{236, 172, 212, 255}, kGalaxyName{232, 214, 170, 235}, kCredit{180, 160, 190, 220};
     for (const data::Nebula& n : nebulae.all()) {
         if (StarRenderer::nebulaFade(n, view.eye) < 0.3f) continue;
         const ScreenPoint c = projectToScreen(view, n.center, 0.1f);
@@ -327,7 +327,7 @@ std::vector<std::pair<ScreenRect, int>> drawNebulaLabels(TextRenderer& text, con
                                                           : std::max(c.y - halfPx * 0.8f, 80.0f * view.pixelScale);
         const float x = c.x - 0.5f * text.measure(n.name);
         if (clear(n.name, x, y)) {
-            text.addText(n.name, x, y, kName);
+            text.addText(n.name, x, y, n.galaxy ? kGalaxyName : kName);
             names.push_back({ScreenRect{x, y - text.font().ascent, x + text.measure(n.name), y + text.font().descent},
                              int(&n - nebulae.all().data())});
         }
@@ -724,12 +724,19 @@ int run(const Options& opt) {
     // right only along that line), stopping where it fills most of the view, and hold the view on
     // that line: scrolling (or W / S) moves closer or farther, from a quarter of that distance out
     // to Earth; Esc frees the camera. Always the reticle approach (a route would leave the line).
+    // A galaxy is out of reach (beyond the zoom limit): the scope is pointed at it instead.
     View lastView{};
     std::vector<std::pair<ScreenRect, int>> nebulaNames;  // last frame's nebula names on screen (clickable)
     auto goToNebula = [&](int k) {
         const data::Nebula& n = nebulae.all()[size_t(k)];
         const double aspect = lastView.height > 0 ? double(lastView.width) / double(lastView.height) : 16.0 / 9.0;
         const double half = std::max(length(n.halfUp), length(n.halfRight) / aspect);
+        if (n.galaxy) {  // far beyond travel: the scope, framing the card's window (3/4 of it)
+            const DVec3 to = n.center - camera.eye();
+            follow = kNoStar;
+            camera.scopeAt(normalize(to), 2.0 * std::atan(0.8 * half / length(to)));
+            return;
+        }
         const double fit = half / std::tan(0.5 * OrbitCamera::kNormalFov);
         follow = kNoStar;
         approachStart = length(n.center - camera.eye());

@@ -319,26 +319,27 @@ The planets' and the Moon's maps are Solar System Scope's 2k maps. The moons', d
 
 ### `nebulae.tsv` and `textures/neb_*.png`
 
-Nearby nebulae as image cards: one photograph per nebula, placed at its distance and real size, facing the Sun. It is exact from near Earth and fades as the view swings away from Earth's line of sight; the engine travels to a nebula along that line and holds the view on it. One row per nebula; no `index` column, since nebulae are not stars.
+Nearby nebulae, and the Magellanic Clouds, as image cards: one picture per object, placed at its distance and real size, facing the Sun. It is exact from near Earth and fades as the view swings away from Earth's line of sight; the engine travels to a nebula along that line and holds the view on it. The Clouds are beyond the camera's reach, so the engine points the scope at them instead. One row per object; no `index` column, since these are not stars.
 
 | Column | Meaning |
 |---|---|
 | `id` | short id (`m42`, `ngc7293`, ...) |
 | `name`, `aliases` | display name; other names, comma-separated |
-| `kind` | e.g. `emission nebula (H II region)`, `planetary nebula`, `supernova remnant` |
+| `kind` | e.g. `emission nebula (H II region)`, `planetary nebula`, `supernova remnant`, `galaxy (satellite of the Milky Way)` |
+| `galaxy` | `1` for a galaxy (the Magellanic Clouds; built as below), else `0` |
 | `simbad_id` | SIMBAD's main identifier |
 | `ra_deg`, `dec_deg` | ICRS centre of the image (refitted to Gaia, below) |
-| `dist_pc`, `dist_ref` | distance, and where it comes from: a Gaia parallax via SIMBAD (of the central star, or of the ionising cluster for H II regions), or a published distance |
-| `width_arcmin`, `height_arcmin` | the image's angular size |
+| `dist_pc`, `dist_ref` | distance, and where it comes from: a Gaia parallax via SIMBAD (of the central star, or of the ionising cluster for H II regions), or a published distance (the Clouds: eclipsing binaries) |
+| `width_arcmin`, `height_arcmin` | the image's angular size: its gnomonic half-width is tan(width / 2) |
 | `north_deg` | celestial north, degrees clockwise of the image's vertical (east is then 90° counter-clockwise of north, as on the sky) |
-| `vmag` | the nebula's integrated V magnitude, which sets the brightness |
+| `vmag` | the integrated V magnitude of the card's light, which sets the brightness (a galaxy's is measured from the sky dome, below) |
 | `peak` | the surface brightness of a texel of 255, in the sky dome's units: 10^(−0.4 (S − 20)), S in V mag/arcsec² |
 | `texture` | file in `textures/` |
 | `description` | a few sentences about the object, for the engine's panel |
 | `credit`, `licence`, `source_url` | the image's credit line (to be shown with it), its licence and its page |
 | `stars_masked`, `astrometry_stars`, `astrometry_rms_px` | build diagnostics: foreground stars removed, Gaia stars the astrometry was fitted to, the fit's residual |
 
-Each texture is an 8-bit sRGB PNG, up to 2048 pixels on its long side, row 0 at the top. The pipeline:
+Each texture is an 8-bit sRGB PNG, up to 2048 pixels on its long side (the Clouds' larger, below), row 0 at the top. The pipeline, for a nebula:
 
 1. **Image:** a curated observatory photograph (ESO or NOIRLab, CC BY 4.0) where one is listed, otherwise DSS2 colour from CDS hips2fits. The observatory page gives the centre, field of view, orientation and credit.
 2. **Astrometry:** stars detected in the image are matched to Gaia DR3 (by voting on pair offsets), and the centre, scale and rotation are refitted (Gauss–Newton). The pages' values can be off by tens of pixels.
@@ -348,6 +349,15 @@ Each texture is an 8-bit sRGB PNG, up to 2048 pixels on its long side, row 0 at 
 6. **Brightness:** scaled so the total light equals the integrated `vmag`. The engine draws the cards additively at the stars' photometry, at physical brightness (unlike the dome's hydrogen layer, which it shows 10 times brighter).
 
 The sky dome's hydrogen layer is removed under each card with the same window, so a nebula's glow is not counted twice. Images are cached in `data/raw/nebulae/`.
+
+A galaxy is made of stars, so the Magellanic Clouds are built differently:
+
+1. **Image:** a DSS2 colour mosaic from hips2fits, cut in 2048-pixel tiles on one gnomonic grid, north up. The astrometry is exact, so there is no fit. The Large Cloud's card is 14° and 8192 pixels square, the Small Cloud's 7° and 4096 pixels: both about 6″ per pixel. The DSS plates' edges show as faint steps in places.
+2. **Stars out:** only the stars the engine draws as points: the catalogue's, and Gaia's to the sky dome's cut (G 12). Their radius is 2.5 times a nebula's and grows faster with brightness (10^0.25 per magnitude), for the photographic plates' wide halos. Every fainter star stays, as the galaxy's own light.
+3. **Background out and edges:** as a nebula's.
+4. **Brightness:** the light the sky dome holds for the galaxy: its glow above the Milky Way's level around it (the median over the ring from 1 to 1.25 of the window's radius), under the card's window. The card's total light is set to that (`vmag`).
+
+The sky stage then lowers the dome's starlight under each galaxy card to that surrounding level, with the same window, so the galaxy's light is drawn once, by its card, and its total brightness is unchanged.
 
 ### `gaia_stars.scst`
 
@@ -362,7 +372,7 @@ The query runs in 48 pieces (source_id ranges, one per HEALPix level-1 pixel) an
 
 ### `sky_labels.tsv`
 
-Names for the sky's large features that are not stars, placed on the sky dome: the Magellanic Clouds, M31 and M33, the large emission nebulae (Carina, North America, Rosette, Barnard's Loop, the Gum Nebula, ...), two supernova remnants and four dark clouds. A curated list of 26 in the pipeline (`enrich/sky_labels.py`); positions from SIMBAD.
+Names for the sky's large features that are not stars, placed on the sky dome: M31 and M33, the large emission nebulae (Carina, North America, Rosette, Barnard's Loop, the Gum Nebula, ...), two supernova remnants and four dark clouds. A curated list of 24 in the pipeline (`enrich/sky_labels.py`); positions from SIMBAD. The Magellanic Clouds are image cards (`nebulae.tsv`), named there.
 
 | Column | Meaning |
 |---|---|
@@ -379,7 +389,7 @@ The engine draws a name at the feature's direction on the dome's sphere, so it s
 
 The diffuse light behind the stars, as a Galactic longitude–latitude map:
 
-- **RGB, the faint stars:** the unresolved light of the stars the catalogue does not hold: every Gaia DR3 source with G at or above the cut, summed in bins of 0.2°. The cut is 12 when `gaia_stars.scst` holds the brighter stars as points, else 9 (the catalogue is nearly complete to about V = 9). The Milky Way band, the bulge, the dust lanes (fewer stars behind dust), the Magellanic Clouds and M31's core all come from star counts, and nothing is counted twice.
+- **RGB, the faint stars:** the unresolved light of the stars the catalogue does not hold: every Gaia DR3 source with G at or above the cut, summed in bins of 0.2°. The cut is 12 when `gaia_stars.scst` holds the brighter stars as points, else 9 (the catalogue is nearly complete to about V = 9). The Milky Way band, the bulge, the dust lanes (fewer stars behind dust), the Magellanic Clouds and M31's core all come from star counts, and nothing is counted twice. Under the Magellanic Clouds' cards the starlight is lowered to the Milky Way's level around them (above), since the cards draw the Clouds.
 - **A, glowing hydrogen:** Finkbeiner's (2003) composite all-sky H-alpha map (WHAM, VTSS and SHASSA, stars removed, 6′ resolution), in the same brightness units. Its colour is in the header.
 
 The engine draws it behind the stars, at the stars' photometry.

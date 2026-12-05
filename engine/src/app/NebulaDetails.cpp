@@ -116,7 +116,7 @@ ScreenRect NebulaDetailsPanel::layout(TextRenderer* out, const TextRenderer& tex
     rows.push_back({"Image field", formatAngle(n.widthArcmin) + " × " + formatAngle(n.heightArcmin) + "  ·  " +
                                        formatLy(wPc) + " × " + formatLy(hPc)});
     if (n.texelArcsec > 0) rows.push_back({"Resolution", fmt("%.2g″ per pixel", n.texelArcsec)});
-    if (n.vmag > 0) rows.push_back({"Brightness", fmt("V %.1f (whole nebula)", n.vmag)});
+    if (n.vmag > 0) rows.push_back({"Brightness", fmt(n.galaxy ? "V %.1f (whole galaxy)" : "V %.1f (whole nebula)", n.vmag)});
     rows.push_back({"Image", n.credit + (n.licence.empty() ? "" : "  ·  " + n.licence)});
 
     float keyW = 0;

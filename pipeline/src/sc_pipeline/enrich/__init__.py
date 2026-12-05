@@ -10,7 +10,7 @@ Writes, next to stars.scst (row keys are record indices in stars.scst; spec in d
   solar_system.tsv   the Sun's planets, dwarf planets, notable small bodies and moons: orbital
                      elements, physical data, orientation; image maps in textures/, shape
                      models in shapes/
-  nebulae.tsv        nearby nebulae as image cards (ESO and NOIRLab images, stars removed), with
+  nebulae.tsv        nearby nebulae and the Magellanic Clouds as image cards (stars removed), with
                      textures/neb_*.png
   gaia_stars.scst    Gaia DR3's stars to G = 12 that the catalogue lacks, as points (stars.scst's
                      record format)
@@ -35,7 +35,7 @@ from . import doubles, exo_maps, gaia_stars, nebulae, net, planets, simbad, sky,
 from .net import ServiceError
 from .records import load_records
 
-STAGES = ("simbad", "planets", "doubles", "solar", "nebulae", "gaia", "sky", "labels")
+STAGES = ("simbad", "planets", "doubles", "solar", "gaia", "nebulae", "sky", "labels")
 
 
 def write_tsv(df: pd.DataFrame, path: Path) -> None:
@@ -53,7 +53,7 @@ def write_tsv(df: pd.DataFrame, path: Path) -> None:
 
 INTEGER_COLUMNS = {"index", "nbref", "disc_year", "sys_stars", "sys_planets", "circumbinary", "first_obs",
                    "last_obs", "nobs", "orbit_grade", "optical", "teff_k", "host_teff_k", "eq_temp_k",
-                   "synchronous", "color_r", "color_g", "color_b"}
+                   "synchronous", "color_r", "color_g", "color_b", "galaxy"}
 
 
 def run(build_dir: Path, *, refetch: bool = False, only: list[str] | None = None, include_eu: bool = True) -> dict:
@@ -99,18 +99,18 @@ def run(build_dir: Path, *, refetch: bool = False, only: list[str] | None = None
         write_tsv(ss, build_dir / "solar_system.tsv")
         report["solar"] = stats
 
-    if "nebulae" in stages:
-        print("Nebulae")
-        neb, stats = nebulae.build(build_dir, refetch)
-        write_tsv(neb, build_dir / "nebulae.tsv")
-        report["nebulae"] = stats
-
     if "gaia" in stages:
         print("Gaia stars (points)")
         if sim.empty:
             print("  skipped: needs stars.simbad.tsv (run the simbad stage)")
         else:
             report["gaia"] = gaia_stars.build(build_dir, sim, refetch)
+
+    if "nebulae" in stages:  # after the Gaia stars: a galaxy card leaves out the stars drawn as points
+        print("Nebulae")
+        neb, stats = nebulae.build(build_dir, refetch)
+        write_tsv(neb, build_dir / "nebulae.tsv")
+        report["nebulae"] = stats
 
     if "sky" in stages:  # after the nebulae: their patches of the hydrogen glow are left to them
         print("Sky dome (Gaia DR3)")

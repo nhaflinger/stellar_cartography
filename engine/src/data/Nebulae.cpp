@@ -54,6 +54,7 @@ bool Nebulae::load(const std::string& buildDir) {
         n.northDeg = t.num("north_deg");
         n.vmag = float(t.num("vmag"));
         n.peak = float(t.num("peak"));
+        n.galaxy = t.num("galaxy") == 1.0;  // NaN (no column) is false
         if (!(n.distPc > 0 && n.widthArcmin > 0 && n.heightArcmin > 0 && n.peak > 0) || n.texture.empty()) continue;
 
         // Seen from the Sun: north up, east left (west right), then turned so north is northDeg

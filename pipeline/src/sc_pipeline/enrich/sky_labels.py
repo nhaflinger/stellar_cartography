@@ -1,10 +1,11 @@
-"""Names for features of the sky that are not stars: the Magellanic Clouds and other galaxies, the
+"""Names for features of the sky that are not stars: galaxies (M31, M33), the
 large emission nebulae, supernova remnants and dark clouds that show in the sky dome.
 
 A curated list (FEATURES): each feature's position comes from SIMBAD (its basic table, by the
 identifier given), its size is the published apparent extent (major axis, degrees). The engine
 places a name at its direction on the dome and shows it when the feature is large enough on
-screen to be seen, galaxies always. The nebulae with image cards (nebulae.py) are named there.
+screen to be seen, galaxies always. The nebulae and galaxies with image cards (nebulae.py: the
+Magellanic Clouds among them) are named there.
 
 Writes sky_labels.tsv (spec in docs/data-format.md). SIMBAD's answer is cached in
 data/raw/sky_labels/.
@@ -30,8 +31,6 @@ class Feature:
 
 
 FEATURES = [
-    Feature("Large Magellanic Cloud", "NAME LMC", "galaxy", 10.75, True),
-    Feature("Small Magellanic Cloud", "NAME SMC", "galaxy", 5.3, True),
     Feature("Andromeda Galaxy", "M  31", "galaxy", 3.2, True),
     Feature("Triangulum Galaxy", "M  33", "galaxy", 1.2, True),
     Feature("Tarantula Nebula", "NAME Tarantula Nebula", "nebula", 0.67),
