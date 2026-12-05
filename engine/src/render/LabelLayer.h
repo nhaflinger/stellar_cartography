@@ -29,6 +29,8 @@ public:
     // Star record indices labelled in the last layout() call, and each label's opacity (0..1).
     const std::vector<uint32_t>& placedStars() const { return placed_; }
     const std::vector<float>& placedOpacity() const { return placedOpacity_; }
+    // The screen rectangles of the labels drawn in the last layout() call (others avoid them).
+    const std::vector<ScreenRect>& drawnRects() const { return drawn_; }
 
     LabelMode mode = LabelMode::Names;
     int maxLabels = 45;
@@ -54,6 +56,7 @@ private:
     std::vector<Candidate> scratch_;
     std::vector<uint32_t> placed_;
     std::vector<float> placedOpacity_;
+    std::vector<ScreenRect> drawn_;
     std::unordered_map<uint32_t, float> opacity_;  // labels on screen or fading out
 };
 

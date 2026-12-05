@@ -15,6 +15,10 @@ struct View {
     uint32_t height = 0;
     float pixelScale = 1; // pixels per point (Retina = 2)
     float fovY = 1.0f;    // vertical field of view, radians
+    // The field surface brightness is shown at: the normal view's, also in the scope, so the
+    // nebulae and the Milky Way keep their surface brightness when magnified, as in an eyepiece
+    // (star points keep their brightness too).
+    float photometryFovY = 1.0f;
     DVec3 forward{1, 0, 0}, right{0, 1, 0}, up{0, 0, 1};  // camera basis (unit)
 };
 

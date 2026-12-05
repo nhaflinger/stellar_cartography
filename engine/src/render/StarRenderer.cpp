@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "ShaderShared.h"
+#include "platform/Platform.h"
 #include "render/PlanetRenderer.h"
 
 namespace sc {
@@ -122,6 +123,14 @@ StarRenderer::StarRenderer(rhi::Device& device, rhi::PixelFormat outputFormat) :
         .topology = rhi::PrimitiveTopology::Triangle,
         .debugName = "sky dome",
     });
+    nebulaPipeline_ = device_.createRenderPipeline({
+        .vertexEntry = "nebulaVertex",
+        .fragmentEntry = "nebulaFragment",
+        .colorFormat = rhi::PixelFormat::RGBA16Float,
+        .blend = rhi::BlendMode::Occlude,
+        .topology = rhi::PrimitiveTopology::Triangle,
+        .debugName = "nebula cards",
+    });
     tonemapPipeline_ = device_.createRenderPipeline({
         .vertexEntry = "fullscreenVertex",
         .fragmentEntry = "tonemapFragment",
@@ -142,6 +151,35 @@ void StarRenderer::setSkyDome(const data::SkyDome& dome) {
                                      .debugName = "sky dome"});
     device_.uploadTexture(skyTex_.get(), dome.rgba.data(), size_t(dome.width) * 8);
     skyMagZero_ = dome.magZero;
+    std::copy(dome.emission, dome.emission + 3, skyEmission_);
+}
+
+void StarRenderer::setNebulae(const data::Nebulae& nebulae, const std::string& buildDir) {
+    cards_.clear();
+    for (const data::Nebula& n : nebulae.all()) {
+        uint32_t w = 0, h = 0;
+        std::vector<uint8_t> bgra;
+        if (!platform::loadImage(buildDir + "textures/" + n.texture, w, h, bgra)) {
+            std::fprintf(stderr, "nebula %s: cannot read textures/%s\n", n.id.c_str(), n.texture.c_str());
+            continue;
+        }
+        auto tex = device_.createTexture({.width = w,
+                                          .height = h,
+                                          .mipmapped = true,
+                                          .format = rhi::PixelFormat::BGRA8Unorm_sRGB,
+                                          .debugName = "nebula " + n.id});
+        device_.uploadTexture(tex.get(), bgra.data(), size_t(w) * 4);
+        cards_.push_back({&n, std::move(tex)});
+    }
+}
+
+float StarRenderer::nebulaFade(const data::Nebula& n, const DVec3& eye) {
+    const DVec3 to = n.center - eye;
+    const double d = length(to);
+    if (!(d > 0)) return 0.0f;
+    const double c = dot(to / d, n.normal);  // 1: looking along Earth's line of sight
+    const double t = std::clamp((c - std::cos(40.0 * kPi / 180.0)) / (std::cos(25.0 * kPi / 180.0) - std::cos(40.0 * kPi / 180.0)), 0.0, 1.0);
+    return float(t * t * (3.0 - 2.0 * t));
 }
 
 void StarRenderer::setCatalog(const data::StarCatalog& catalog, uint32_t movingFirst) {
@@ -168,6 +206,16 @@ void StarRenderer::setCatalog(const data::StarCatalog& catalog, uint32_t movingF
             return DVec3{double(s.x), double(s.y), double(s.z)};
         });
     }
+}
+
+void StarRenderer::setFieldStars(const data::StarCatalog& field) {
+    fieldCount_ = static_cast<uint32_t>(field.stars.size());
+    field_.reset();
+    if (fieldCount_ > 0)
+        field_ = device_.createBuffer({.size = fieldCount_ * sizeof(data::StarRecord),
+                                       .memory = rhi::MemoryUsage::GpuOnly,
+                                       .initialData = field.stars.data(),
+                                       .debugName = "field star records"});
 }
 
 void StarRenderer::updateMoving(const data::StarCatalog& catalog, const DVec3& eye,
@@ -209,7 +257,10 @@ void StarRenderer::render(rhi::CommandList& cmd, const View& view, rhi::Texture*
                       float(view.eye.z - double(u.cameraPos.z)), 0.0f};
     StarSuppressList noSuppress{};
     const StarSuppressList& sup = resolved ? resolved->suppress() : noSuppress;
-    u.magReference = settings.magReference + magReferenceOffset;
+    // Every star point, the catalogue's and Gaia's alike, follows the auto-gain (magReferenceOffset)
+    // and the photographic look's gain (as a long exposure brightens its stars with its glow).
+    const float photoMag = settings.skyPhoto ? 2.5f * std::log10(std::max(settings.skyPhotoGain, 1e-3f)) : 0.0f;
+    u.magReference = settings.magReference + magReferenceOffset + photoMag;
     u.exposure = settings.exposure;
     u.pointSizeMin = settings.pointSizeMin * view.pixelScale;
     u.pointSizeMax = settings.pointSizeMax * view.pixelScale;
@@ -217,9 +268,20 @@ void StarRenderer::render(rhi::CommandList& cmd, const View& view, rhi::Texture*
     u.saturation = settings.saturation;
 
     cmd.beginRenderPass({.colorTarget = hdr_.get(), .load = rhi::LoadOp::Clear, .clear = {0, 0, 0, 0}, .label = "stars and surfaces"});
+    // Surface brightness to light, as the star points': a point of flux F holds F x pi size^2 / 24
+    // of light (see starPointEnergy), so a pixel holds its solid angle's flux times the same
+    // factor. Per unit of the dome's (and the nebula cards') values, 10^(-0.4 (S - magZero)).
+    // Pixels are taken at the normal field's size (View::photometryFovY), so magnifying keeps it.
+    const float pixelArcsec = view.photometryFovY / float(output->height()) * 206264.8f;
+    const float pointSize = settings.pointSizeMin * view.pixelScale;
+    // The glow behind the stars (the dome, the nebula cards) is at a fixed exposure: the auto-gain
+    // (magReferenceOffset) only lifts the star points, so the backdrop does not brighten as the
+    // camera pulls back.
+    const float skyMagReference = settings.magReference;
+    const float surfaceScale = std::pow(10.0f, -0.4f * (skyMagZero_ - skyMagReference)) * settings.exposure *
+                               pixelArcsec * pixelArcsec * 3.14159265f * pointSize * pointSize / 24.0f;
+    lastSurfaceScale_ = surfaceScale;
     if (settings.skyDome && skyTex_) {
-        // Photometry as the star points': a point of flux F holds F x pi size^2 / 24 of light (see
-        // starPointEnergy), so a pixel holds its solid angle's flux times the same factor.
         SkyUniforms k{};
         const double th = std::tan(0.5 * double(view.fovY)), ta = th * double(view.width) / double(view.height);
         const double cx[4] = {-1, 1, -1, 1}, cy[4] = {-1, -1, 1, 1};
@@ -227,12 +289,16 @@ void StarRenderer::render(rhi::CommandList& cmd, const View& view, rhi::Texture*
             const DVec3 r = view.forward + view.right * (cx[i] * ta) + view.up * (cy[i] * th);
             k.rayCorner[i] = {float(r.x), float(r.y), float(r.z), 0.0f};
         }
-        k.eye = {float(view.eye.x), float(view.eye.y), float(view.eye.z), settings.skyRadiusPc};
-        const float pixelArcsec = view.fovY / float(output->height()) * 206264.8f;
-        const float size = settings.pointSizeMin * view.pixelScale;
-        k.scale = std::pow(10.0f, -0.4f * (skyMagZero_ - u.magReference)) * settings.exposure * pixelArcsec * pixelArcsec *
-                  3.14159265f * size * size / 24.0f * settings.skyStrength;
-        k.saturation = settings.saturation;
+        // The dome's sphere grows with the eye's distance from the Sun (at least 3x it), so the eye
+        // never nears its edge: the parallax fades smoothly on long trips instead of snapping.
+        const float skyRadius = std::max(settings.skyRadiusPc, 3.0f * float(length(view.eye)));
+        k.eye = {float(view.eye.x), float(view.eye.y), float(view.eye.z), skyRadius};
+        k.scale = surfaceScale * settings.skyStrength;
+        k.emission = {skyEmission_[0], skyEmission_[1], skyEmission_[2], settings.emissionStrength};
+        k.saturation = settings.skySaturation;
+        k.gain = settings.skyPhoto ? settings.skyPhotoGain : 1.0f;
+        k.contrast = settings.skyPhoto ? settings.skyPhotoContrast : 1.0f;
+        k.contrastRef = settings.skyPhotoRef;
         k.viewportWidth = float(output->width());
         k.viewportHeight = float(output->height());
         cmd.setPipeline(skyPipeline_.get());
@@ -240,12 +306,45 @@ void StarRenderer::render(rhi::CommandList& cmd, const View& view, rhi::Texture*
         cmd.setTexture(rhi::ShaderStage::Fragment, 0, skyTex_.get());
         cmd.draw(rhi::PrimitiveTopology::Triangle, 3);
     }
+    if (settings.nebulae && !cards_.empty()) {
+        cmd.setPipeline(nebulaPipeline_.get());
+        for (const Card& card : cards_) {
+            const data::Nebula& n = *card.nebula;
+            const float fade = nebulaFade(n, view.eye);
+            const float scale = surfaceScale * n.peak * settings.nebulaStrength;
+            if (fade <= 0.0f) continue;
+            NebulaUniforms nu{};
+            std::memcpy(nu.viewProj.m, view.viewProj.m, sizeof nu.viewProj.m);
+            const DVec3 c = n.center - view.eye;  // in double: full precision near the card
+            nu.center = {float(c.x), float(c.y), float(c.z), 0.0f};
+            nu.halfRight = {float(n.halfRight.x), float(n.halfRight.y), float(n.halfRight.z), 0.0f};
+            nu.halfUp = {float(n.halfUp.x), float(n.halfUp.y), float(n.halfUp.z), 0.0f};
+            nu.scale = scale * fade;
+            nu.occlusion = settings.nebulaOcclusion * fade;
+            cmd.setBytes(rhi::ShaderStage::Vertex, 0, &nu, sizeof nu);
+            cmd.setBytes(rhi::ShaderStage::Fragment, 0, &nu, sizeof nu);
+            cmd.setTexture(rhi::ShaderStage::Fragment, 0, card.texture.get());
+            cmd.draw(rhi::PrimitiveTopology::Triangle, 6);
+        }
+    }
     if (stars_) {
         cmd.setPipeline(starPipeline_.get());
         cmd.setBuffer(rhi::ShaderStage::Vertex, kStarBufRecords, stars_.get());
         cmd.setBytes(rhi::ShaderStage::Vertex, kStarBufUniforms, &u, sizeof u);
         cmd.setBytes(rhi::ShaderStage::Vertex, kStarBufSuppress, &sup, sizeof sup);
         cmd.draw(rhi::PrimitiveTopology::Point, fixedCount_);
+    }
+    if (field_ && settings.fieldStars) {
+        // vertex_id runs from kFieldBase, beyond any catalogue index, so no suppression applies.
+        constexpr uint32_t kFieldBase = 1u << 30;
+        StarUniforms f = u;
+        f.recordBase = kFieldBase;
+        f.tint = settings.fieldTint ? 1.0f : 0.0f;
+        cmd.setPipeline(starPipeline_.get());
+        cmd.setBuffer(rhi::ShaderStage::Vertex, kStarBufRecords, field_.get());
+        cmd.setBytes(rhi::ShaderStage::Vertex, kStarBufUniforms, &f, sizeof f);
+        cmd.setBytes(rhi::ShaderStage::Vertex, kStarBufSuppress, &sup, sizeof sup);
+        cmd.draw(rhi::PrimitiveTopology::Point, fieldCount_, kFieldBase);
     }
     if (moving_) {  // second batch: vertex_id runs on from the fixed records, so it is still the catalogue index
         u.recordBase = fixedCount_;
@@ -300,7 +399,7 @@ void StarRenderer::render(rhi::CommandList& cmd, const View& view, rhi::Texture*
     if (settings.bloom) bloom_.apply(cmd, hdr_.get(), resolved ? &resolved->bloomDisks() : nullptr);
 
     rhi::Texture* bloomTex = bloom_.result() ? bloom_.result() : hdr_.get();
-    TonemapUniforms t{settings.displayExposure, settings.bloom && bloom_.result() ? settings.bloomStrength : 0.0f,
+    TonemapUniforms t{settings.displayExposure * settings.exposureBoost, settings.bloom && bloom_.result() ? settings.bloomStrength : 0.0f,
                       float(output->width()), float(output->height())};
     cmd.beginRenderPass({.colorTarget = output, .load = rhi::LoadOp::DontCare, .label = "tonemap"});
     cmd.setPipeline(tonemapPipeline_.get());

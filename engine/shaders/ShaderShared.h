@@ -38,7 +38,7 @@ struct StarUniforms {
     float fluxCutoff;       // stars fainter than this (after exposure) are culled
     float saturation;       // 1 = physical blackbody hue
     unsigned int recordBase;  // index of the bound buffer's first record (vertex_id is the catalogue index)
-    float _pad1;
+    float tint;               // 1: every star in a flat marker colour (shows which layer it is in)
 };
 
 enum TextBufferIndex { kTextBufVertices = 0, kTextBufUniforms = 1 };
@@ -93,10 +93,26 @@ struct BloomDisks {
 struct SkyUniforms {
     sc_float4 rayCorner[4];  // world directions through the screen corners: BL, BR, TL, TR
     sc_float4 eye;           // xyz: the eye (parsecs, from the Sun); w: the dome's radius (parsecs)
+    sc_float4 emission;      // rgb: the hydrogen glow's colour (the map's alpha); w: its strength
     float scale;             // texel value -> HDR light per pixel (photometry matched to the star points)
-    float saturation;        // as the stars'
+    float saturation;        // 1 = its real colour
     float viewportWidth, viewportHeight;  // pixels
+    // The photographic look (1, 1 for the eye's): brightness times gain, and contrast as a power
+    // of brightness about contrastRef (texel units), so dark lanes deepen and star clouds stand out.
+    float gain, contrast, contrastRef, _pad0;
 };
+
+// A nebula's image card (Nebula.metal).
+struct NebulaUniforms {
+    sc_float4x4 viewProj;    // camera-relative
+    sc_float4 center;        // xyz: the card's centre, eye-relative (parsecs)
+    sc_float4 halfRight;     // xyz: half its width along the image's right (parsecs)
+    sc_float4 halfUp;        // xyz: half its height along the image's up (parsecs)
+    float scale;             // texel (linear) -> HDR light per pixel, with the fade
+    float occlusion;         // how much of the light behind its brightest parts it hides (0..1), with the fade
+    float _pad1, _pad2;
+};
+
 
 enum SurfaceBufferIndex { kSurfBufInstances = 0, kSurfBufUniforms = 1 };
 

@@ -3,7 +3,10 @@
 #include <array>
 #include <functional>
 #include <memory>
+#include <string>
+#include <vector>
 
+#include "data/Nebulae.h"
 #include "data/SkyDome.h"
 #include "data/StarCatalog.h"
 #include "render/Bloom.h"
@@ -21,6 +24,9 @@ struct StarRenderSettings {
     float pointSizeMax = 40.0f; // points
     float fluxCutoff = 1.5e-3f;
     float displayExposure = 1.0f;  // tone-mapping exposure
+    // A camera-like exposure on top, for everything alike (the app raises it while the view is
+    // held on a nebula, exposing for the nebula as its photograph was).
+    float exposureBoost = 1.0f;
 
     bool bloom = true;
     // The glow (Bloom.h) is the only thing that makes a bright star look bigger than a faint one;
@@ -33,7 +39,28 @@ struct StarRenderSettings {
     // (so the exposure and auto-gain apply to it alike).
     bool skyDome = true;
     float skyStrength = 1.0f;      // 1 = physical
-    float skyRadiusPc = 4000.0f;   // seen as a sphere this size around the Sun: parallax on long trips
+    // The hydrogen glow (emission nebulae) within the dome: at its physical 1 it is invisible (the
+    // eye barely sees H-alpha); 10 shows it faintly, more like a long exposure.
+    float emissionStrength = 10.0f;
+    // The Milky Way's look: as the eye sees it (physical brightness), or as a long-exposure
+    // photograph does: brighter, with a contrast stretch. The gain brightens every star point too
+    // (the catalogue's and Gaia's); the stretch is the glow's only.
+    bool skyPhoto = true;
+    float skyPhotoGain = 6.0f;
+    float skyPhotoContrast = 1.6f;
+    float skyPhotoRef = 1.0f;       // texel value left unchanged by the stretch (~20 mag/arcsec^2: bright star clouds)
+    float skySaturation = 1.0f;    // the dome's colour: its real colour (the stars' saturation exaggerates theirs)
+    // Nebula cards: drawn at the dome's photometry. At 1 (physical) the bright ones (the Orion
+    // Nebula's core is ~18 mag/arcsec^2) show well; the dome's faint hydrogen glow needs its 10.
+    bool nebulae = true;
+    float nebulaStrength = 1.0f;
+    // How much of the glow behind a nebula's bright parts it hides (not physical; for contrast).
+    float nebulaOcclusion = 0.85f;
+    float skyRadiusPc = 4000.0f;   // seen as a sphere this size around the Sun (at least 3x the eye's distance): parallax on long trips
+    // Gaia's stars that the catalogue lacks, as points (setFieldStars): with the dome holding only
+    // the light of the stars fainter than them, the Milky Way is made of them.
+    bool fieldStars = true;
+    bool fieldTint = false;        // draw them in a flat green, to tell them from the catalogue's
 };
 
 // Draws a star catalog into an HDR target with additive point sprites, then tone-maps to output.
@@ -52,8 +79,23 @@ public:
     // The sky dome's map (data::SkyDome); without one, none is drawn.
     void setSkyDome(const data::SkyDome& dome);
     bool hasSkyDome() const { return skyTex_ != nullptr; }
+    // The nebulae's image cards (textures from buildDir/textures/); kept by pointer: `nebulae` must
+    // outlive the renderer's use of it.
+    void setNebulae(const data::Nebulae& nebulae, const std::string& buildDir);
+    bool hasNebulae() const { return !cards_.empty(); }
+    // Gaia's stars as points (gaia_stars.scst): drawn like the catalogue's, but not part of it
+    // (never picked, labelled or suppressed). Uploaded once.
+    void setFieldStars(const data::StarCatalog& field);
+    uint32_t fieldStarCount() const { return fieldCount_; }
+    // How much of a nebula's card shows from `eye`: 1 near Earth's line of sight, fading out as the
+    // view turns more than ~25 degrees away from it (the image is only right from near Earth).
+    static float nebulaFade(const data::Nebula& n, const DVec3& eye);
+    // The light (HDR, before the display exposure) of a nebula image's brightest texel, as last
+    // drawn; 0 before the first frame.
+    float nebulaPeakLight(const data::Nebula& n) const { return lastSurfaceScale_ * n.peak * settings.nebulaStrength; }
 
-    // magReferenceOffset is added to settings.magReference (used for zoom-dependent auto gain).
+    // magReferenceOffset (the zoom-dependent auto gain) is added to settings.magReference for every
+    // star point, the catalogue's and Gaia's; the dome and nebula cards keep settings.magReference.
     // resolved: stars currently drawn as disks (may be null). timeSeconds animates surfaces.
     void render(rhi::CommandList& cmd, const View& view, rhi::Texture* output, float magReferenceOffset = 0.0f,
                 const ResolvedStars* resolved = nullptr, float timeSeconds = 0.0f);
@@ -72,6 +114,14 @@ private:
     std::unique_ptr<rhi::RenderPipeline> skyPipeline_;
     std::unique_ptr<rhi::Texture> skyTex_;
     float skyMagZero_ = 20.0f;
+    float skyEmission_[3] = {1, 0, 0};
+    std::unique_ptr<rhi::RenderPipeline> nebulaPipeline_;
+    struct Card {
+        const data::Nebula* nebula;
+        std::unique_ptr<rhi::Texture> texture;
+    };
+    std::vector<Card> cards_;
+    float lastSurfaceScale_ = 0;
     std::array<std::unique_ptr<rhi::Buffer>, 3> surfaceRing_;
     std::unique_ptr<rhi::Texture> granulation_;  // 3D, tileable: convection cells for star surfaces
     size_t surfaceRingIndex_ = 0;
@@ -81,6 +131,8 @@ private:
     size_t movingRingIndex_ = 0;
     rhi::Buffer* moving_ = nullptr;  // this frame's
     uint32_t fixedCount_ = 0, movingCount_ = 0;
+    std::unique_ptr<rhi::Buffer> field_;
+    uint32_t fieldCount_ = 0;
     std::unique_ptr<rhi::Texture> hdr_;
     std::unique_ptr<rhi::Texture> depth_;  // for body meshes; made when first needed
 };

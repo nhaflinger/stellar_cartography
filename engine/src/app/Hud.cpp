@@ -29,16 +29,22 @@ const std::vector<ControlGroup>& controlGroups() {
           {"W  S", "Fly in / out"},
           {"A  D  Q  E", "Pan left / right / down / up"},
           {"1  2  3  4", "Sol / local 300 pc / top-down / Sun close-up"},
-          {"Click", "Select a star: details and HR diagram"},
-          {"Double-click  /  C", "Travel to the star"},
+          {"Click", "Select a star or nebula: details"},
+          {"Double-click  /  C", "Travel there (a nebula: along Earth's line of sight, held on it)"},
           {"T", "Travel style: reticle zoom-in / plotted route"},
-          {"/", "Find a star by name (* ? wildcards)"}}},
+          {"/", "Find a star or nebula by name (* ? wildcards)"}}},
+        {"SCOPE",
+         {{"O", "Scope up / down: magnify the sky from here"},
+          {"Drag / arrows", "Look around"},
+          {"Scroll / pinch", "Magnify (up to 2,500×)"}}},
         {"DISPLAY",
          {{"L", "Labels: names / + designations / off"},
           {"G", "Grid: rings, spokes, Sun marker"},
           {"V", "Drop lines to the Galactic plane"},
           {"B", "Bloom (glow)"},
-          {"M", "Milky Way glow (faint stars, from Gaia)"},
+          {"M", "Milky Way glow: photographic / as the eye sees it / off"},
+          {"N", "Nebulae (images at their real place)"},
+          {"K", "Gaia's stars (points): on / tinted green / off"},
           {"X", "Auto-gain with zoom"},
           {"[  ]", "Star exposure"},
           {"-  =", "Colour saturation"},
@@ -47,7 +53,7 @@ const std::vector<ControlGroup>& controlGroups() {
          {{"H", "Show / hide this help window"},
           {"I", "Status bar"},
           {"P", "Screenshot"},
-          {"Esc", "Deselect / leave full screen / quit"}}},
+          {"Esc", "Scope down / free a held view / deselect / leave full screen / quit"}}},
     };
     return groups;
 }
@@ -136,8 +142,10 @@ ScreenRect drawStatus(TextRenderer* out, const TextRenderer& text, const View& v
         std::string name, value;
         bool on;
     };
-    char exp[32], sat[32];
+    char exp[64], sat[32];
     std::snprintf(exp, sizeof exp, "%.2f", st.exposure);
+    if (st.exposureBoost > 1.05f)
+        std::snprintf(exp, sizeof exp, "%.2f  ×%.0f for the nebula", st.exposure, st.exposureBoost);
     std::snprintf(sat, sizeof sat, "%.1f", st.saturation);
     std::vector<Item> items = {
         {"LABELS", toString(st.labels), st.labels != LabelMode::Off},
@@ -149,7 +157,9 @@ ScreenRect drawStatus(TextRenderer* out, const TextRenderer& text, const View& v
         {"SATURATION", sat, true},
         {"TRAVEL", st.reticleTravel ? "reticle" : "route", true},
     };
-    if (st.skyDome >= 0) items.insert(items.begin() + 4, {"MILKY WAY", st.skyDome ? "on" : "off", st.skyDome == 1});
+    if (st.nebulae >= 0) items.insert(items.begin() + 4, {"NEBULAE", st.nebulae ? "on" : "off", st.nebulae == 1});
+    if (st.gaia >= 0) items.insert(items.begin() + 4, {"GAIA", st.gaia == 2 ? "green" : st.gaia == 1 ? "on" : "off", st.gaia > 0});
+    if (st.skyDome >= 0) items.insert(items.begin() + 4, {"MILKY WAY", st.skyDome == 2 ? "photo" : st.skyDome == 1 ? "eye" : "off", st.skyDome > 0});
 
     // Line 2: scene readout.
     char where[256];

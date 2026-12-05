@@ -13,6 +13,7 @@ set(SC_DEFAULT_DATA "${CMAKE_CURRENT_SOURCE_DIR}/../data/build/hyg41/stars.scst"
 
 add_executable(stellar
     src/app/BodyDetails.cpp
+    src/app/NebulaDetails.cpp
     src/app/Hud.cpp
     src/app/PanelFormat.cpp
     src/app/Reticle.cpp
@@ -22,7 +23,9 @@ add_executable(stellar
     src/app/StarSearch.cpp
     src/app/main.cpp
     src/data/Labels.cpp
+    src/data/Nebulae.cpp
     src/data/SkyDome.cpp
+    src/data/SkyLabels.cpp
     src/data/SolarSystem.cpp
     src/data/ExoPlanets.cpp
     src/data/StarExtras.cpp
@@ -74,6 +77,7 @@ if(APPLE)
         ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Text.metal
         ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Lines.metal
         ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Sky.metal
+        ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Nebula.metal
         ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Post.metal)
     set(SHADER_HEADERS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ShaderShared.h)
     set(METALLIB ${CMAKE_CURRENT_BINARY_DIR}/shaders.metallib)

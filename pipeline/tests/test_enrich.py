@@ -508,3 +508,108 @@ def test_sky_dome_surface_brightness():
     got = sky.MAG_ZERO - 2.5 * np.log10(img[j, 100, :3].max())
     assert abs(got - expected) < 0.02
     assert img[..., 3].max() == 0
+
+
+def test_healpix_nested_faces():
+    """ang2pix_nest puts points on the right base faces (polar caps 0-3 and 8-11, equator 4-7)."""
+    import numpy as np
+    from sc_pipeline.enrich import sky
+
+    theta = np.array([0.3, 0.3, np.pi / 2, np.pi - 0.3, np.pi / 2, 0.0, np.pi])
+    phi = np.array([0.1, 1.7, 0.0, 0.1, np.pi / 4, 0.0, 0.0])
+    assert sky.ang2pix_nest(1, theta, phi).tolist() == [0, 1, 4, 8, 5, 0, 8]
+    # Every nested pixel of a finer map is inside its face's block.
+    p = sky.ang2pix_nest(8, theta, phi)
+    assert (p // 64).tolist() == [0, 1, 4, 8, 5, 0, 8]
+
+
+def test_emission_color_is_pink():
+    from sc_pipeline.enrich import sky
+
+    rgb, per_rayleigh = sky.emission_color()
+    assert rgb[0] == 1.0 and rgb[2] > rgb[1]  # red with blue (H-beta) over green
+    import numpy as np
+    assert 31.0 < -2.5 * np.log10(per_rayleigh) < 32.5
+
+
+def test_nebula_image_orientation():
+    """North up and east left with north_deg 0; north turned clockwise with north_deg 90."""
+    from sc_pipeline.enrich import nebulae
+    place = {"ra": 83.8, "dec": -5.4, "width_arcmin": 60.0, "north_deg": 0.0}
+    w, h = 600, 400
+    x, y = nebulae.sky_to_pixel([83.8, 83.8, 83.9], [-5.4, -5.3, -5.4], place, w, h)
+    assert np.allclose([x[0], y[0]], [w / 2, h / 2])
+    assert abs(x[1] - w / 2) < 1e-6 and y[1] < h / 2   # north is up
+    assert x[2] < w / 2                                 # east is left
+    assert abs((h / 2 - y[1]) - 60.0) < 0.1             # 6 arcmin at 10 px/arcmin
+    x, y = nebulae.sky_to_pixel([83.8], [-5.3], dict(place, north_deg=90.0), w, h)
+    assert x[0] > w / 2 + 59.9 and abs(y[0] - h / 2) < 1e-6  # north now points right
+
+
+def test_nebula_window():
+    from sc_pipeline.enrich import nebulae
+    assert nebulae.window(0.5, 0.5) == 1.0
+    assert nebulae.window(0.5 + 0.37, 0.5) == 1.0      # inside r = 0.75
+    assert nebulae.window(1.0, 0.5) == 0.0             # the ellipse touches the edge
+    assert nebulae.window(0.0, 0.0) == 0.0             # the corners are gone
+    assert 0.0 < nebulae.window(0.5, 0.06) < 1.0
+
+
+def test_nebula_credit_tidy():
+    from sc_pipeline.enrich import nebulae
+    assert nebulae._tidy_credit("KPNO/NOIRLab/NSF/AURA\n Image Processing: T.A. Rector") == \
+        "KPNO/NOIRLab/NSF/AURA; Image Processing: T.A. Rector"
+    assert nebulae._tidy_credit("WIYN and NOIRLab/ NSF /AURA") == "WIYN and NOIRLab/NSF/AURA"
+
+
+
+from sc_pipeline.enrich import gaia_stars  # noqa: E402
+
+
+def _gaia(rows):
+    return pd.DataFrame(rows, columns=gaia_stars.COLUMNS.split(","))
+
+
+def test_gaia_distances_prefer_bailer_jones_then_parallax_then_estimate():
+    t = _gaia([
+        [1, 10.0, 0.0, 10.0, 50.0, 8.0, 1.0, 90.0, 100.0],      # photogeometric
+        [2, 10.0, 0.0, 10.0, 50.0, 8.2, 1.0, 90.0, np.nan],     # geometric
+        [3, 10.0, 0.0, 4.0, 10.0, 8.1, 1.0, np.nan, np.nan],    # 1 / parallax (good to 10 %)
+        [4, 10.0, 0.0, 4.0, 2.0, 8.3, 1.0, np.nan, np.nan],     # nothing usable: estimated
+    ])
+    d, est = gaia_stars.distances(t)
+    assert d[:3].tolist() == [100.0, 90.0, 250.0]
+    assert est.tolist() == [False, False, False, True]
+    assert np.isfinite(d[3]) and d[3] > 0
+
+
+def test_gaia_catalogue_match_needs_position_and_magnitude():
+    t = _gaia([
+        [1, 10.0, 20.0, 1, 50, 6.0, 1.0, 10, 10],
+        [2, 10.0, 20.001, 1, 50, 9.5, 1.0, 10, 10],   # 3.6" away
+    ])
+    m = gaia_stars.catalogue_matches(t, [10.0, 10.0, 50.0], [20.001, 20.0, 0.0], [9.4, 9.4, 5.0])
+    assert m.tolist() == [1, 1, -1]   # at (10, 20) the exact match is 3.4 mag off: the source 3.6" away wins
+
+
+def test_gaia_records_sorted_and_v_from_g():
+    t = _gaia([
+        [1, 0.0, 0.0, 1, 50, 10.0, 0.0, 10.0, 10.0],
+        [2, 0.0, 0.0, 1, 50, 5.0, 0.0, 10.0, 10.0],
+    ])
+    rec = gaia_stars.make_records(t)
+    assert rec["abs_mag"][0] < rec["abs_mag"][1]
+    # At 10 pc the absolute magnitude is V; for BP-RP = 0, G - V = -0.027.
+    assert abs(rec["abs_mag"][0] - (5.0 + 0.02704)) < 1e-5
+
+
+def test_sky_labels_build(monkeypatch, tmp_path):
+    from sc_pipeline.enrich import sky_labels
+    sim = pd.DataFrame({"ident": ["NAME LMC", "M  31"], "main_id": ["NAME LMC", "M  31"], "otype": ["G", "G"],
+                        "ra": [80.894, 10.6847], "dec": [-69.756, 41.2687]}).set_index("ident")
+    monkeypatch.setattr(sky_labels, "fetch", lambda refetch: sim)
+    out, stats = sky_labels.build(tmp_path, False)
+    assert list(out["name"]) == ["Large Magellanic Cloud", "Andromeda Galaxy"]
+    assert out.iloc[0]["always"] == 1 and out.iloc[0]["kind"] == "galaxy"
+    assert "Small Magellanic Cloud" in stats["missing_in_simbad"]
+    assert len(stats["missing_in_simbad"]) == len(sky_labels.FEATURES) - 2

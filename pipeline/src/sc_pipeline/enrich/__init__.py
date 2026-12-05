@@ -10,12 +10,18 @@ Writes, next to stars.scst (row keys are record indices in stars.scst; spec in d
   solar_system.tsv   the Sun's planets, dwarf planets, notable small bodies and moons: orbital
                      elements, physical data, orientation; image maps in textures/, shape
                      models in shapes/
-  sky_dome.scsk      the sky dome: Gaia DR3's stars fainter than the catalogue, summed into a
-                     Galactic map of surface brightness and colour (the Milky Way's glow)
+  nebulae.tsv        nearby nebulae as image cards (ESO and NOIRLab images, stars removed), with
+                     textures/neb_*.png
+  gaia_stars.scst    Gaia DR3's stars to G = 12 that the catalogue lacks, as points (stars.scst's
+                     record format)
+  sky_dome.scsk      the sky dome: Gaia DR3's stars fainter than every star drawn as a point,
+                     summed into a Galactic map of surface brightness and colour (the Milky Way's glow)
+  sky_labels.tsv     names of the sky's features that are not stars: the Magellanic Clouds and other
+                     galaxies, large nebulae, supernova remnants, dark clouds
 and records what was done under "enrichment" in manifest.json.
 
 SIMBAD runs first: the other stages match through its cross-identifiers (Gaia DR3, TIC, WDS).
-Downloads are cached in data/raw/{simbad,planets,wds,solar,gaia_sky}/; --refetch downloads again.
+Downloads are cached in data/raw/{simbad,planets,wds,solar,nebulae,gaia_stars,gaia_sky,halpha,sky_labels}/; --refetch downloads again.
 """
 
 import json
@@ -25,11 +31,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from . import doubles, exo_maps, net, planets, simbad, sky, solar
+from . import doubles, exo_maps, gaia_stars, nebulae, net, planets, simbad, sky, sky_labels, solar
 from .net import ServiceError
 from .records import load_records
 
-STAGES = ("simbad", "planets", "doubles", "solar", "sky")
+STAGES = ("simbad", "planets", "doubles", "solar", "nebulae", "gaia", "sky", "labels")
 
 
 def write_tsv(df: pd.DataFrame, path: Path) -> None:
@@ -93,16 +99,37 @@ def run(build_dir: Path, *, refetch: bool = False, only: list[str] | None = None
         write_tsv(ss, build_dir / "solar_system.tsv")
         report["solar"] = stats
 
-    if "sky" in stages:
+    if "nebulae" in stages:
+        print("Nebulae")
+        neb, stats = nebulae.build(build_dir, refetch)
+        write_tsv(neb, build_dir / "nebulae.tsv")
+        report["nebulae"] = stats
+
+    if "gaia" in stages:
+        print("Gaia stars (points)")
+        if sim.empty:
+            print("  skipped: needs stars.simbad.tsv (run the simbad stage)")
+        else:
+            report["gaia"] = gaia_stars.build(build_dir, sim, refetch)
+
+    if "sky" in stages:  # after the nebulae: their patches of the hydrogen glow are left to them
         print("Sky dome (Gaia DR3)")
-        report["sky"] = sky.build(build_dir, refetch)
+        # The dome holds the light of the stars fainter than every star drawn as a point.
+        cut = gaia_stars.MAG_LIMIT if (build_dir / "gaia_stars.scst").exists() else 9.0
+        report["sky"] = sky.build(build_dir, refetch, mag_min=cut)
+
+    if "labels" in stages:
+        print("Sky features (names)")
+        sl, stats = sky_labels.build(build_dir, refetch)
+        write_tsv(sl, build_dir / "sky_labels.tsv")
+        report["labels"] = stats
 
     manifest_path = build_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
     enr = manifest.get("enrichment", {})
     enr.update({k: v for k, v in report.items()})
     enr["generated_utc"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    enr["attribution"] = [simbad.ATTRIBUTION, *planets.ATTRIBUTION, doubles.ATTRIBUTION, *solar.ATTRIBUTION, sky.ATTRIBUTION]
+    enr["attribution"] = [simbad.ATTRIBUTION, *planets.ATTRIBUTION, doubles.ATTRIBUTION, *solar.ATTRIBUTION, nebulae.ATTRIBUTION, gaia_stars.ATTRIBUTION, sky.ATTRIBUTION, sky_labels.ATTRIBUTION]
     manifest["enrichment"] = enr
     manifest_path.write_text(json.dumps(manifest, indent=2, default=_json_default))
     return report
