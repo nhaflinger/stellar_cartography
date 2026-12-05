@@ -19,6 +19,7 @@ struct HudState {
     bool dropLines = true;
     bool autoGain = true;
     bool bloom = true;
+    int skyDome = -1;  // the Milky Way's glow: 1 on, 0 off, -1 not in the build
     float exposure = 1.0f;
     float saturation = 1.0f;
     uint32_t starCount = 0;

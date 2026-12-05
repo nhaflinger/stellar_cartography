@@ -38,6 +38,7 @@ const std::vector<ControlGroup>& controlGroups() {
           {"G", "Grid: rings, spokes, Sun marker"},
           {"V", "Drop lines to the Galactic plane"},
           {"B", "Bloom (glow)"},
+          {"M", "Milky Way glow (faint stars, from Gaia)"},
           {"X", "Auto-gain with zoom"},
           {"[  ]", "Star exposure"},
           {"-  =", "Colour saturation"},
@@ -148,6 +149,7 @@ ScreenRect drawStatus(TextRenderer* out, const TextRenderer& text, const View& v
         {"SATURATION", sat, true},
         {"TRAVEL", st.reticleTravel ? "reticle" : "route", true},
     };
+    if (st.skyDome >= 0) items.insert(items.begin() + 4, {"MILKY WAY", st.skyDome ? "on" : "off", st.skyDome == 1});
 
     // Line 2: scene readout.
     char where[256];

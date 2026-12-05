@@ -24,6 +24,7 @@
 #include "data/ExoPlanets.h"
 #include "data/Labels.h"
 #include "data/StarCatalog.h"
+#include "data/SkyDome.h"
 #include "data/StarExtras.h"
 #include "data/StarInfo.h"
 #include "platform/Platform.h"
@@ -306,6 +307,10 @@ int run(const Options& opt) {
         }
     }
     renderer.setCatalog(catalog, bodies.empty() ? UINT32_MAX : bodies.first());
+    if (data::SkyDome dome; dome.load(buildDir + "sky_dome.scsk")) {
+        renderer.setSkyDome(dome);
+        std::printf("sky dome: %ux%u (stars fainter than G = %.1f)\n", dome.width, dome.height, double(dome.magMin));
+    }
 
     std::vector<data::StarLabel> labels;
     std::string labelsPath = opt.dataPath.substr(0, opt.dataPath.find_last_of('/') + 1) + "labels.tsv";
@@ -624,6 +629,7 @@ int run(const Options& opt) {
         if (in.pressed['x']) autoGainOn = !autoGainOn;
         if (in.pressed['g']) grid.enabled = !grid.enabled;
         if (in.pressed['b']) s.bloom = !s.bloom;
+        if (in.pressed['m']) s.skyDome = !s.skyDome;
         if (in.pressed['v']) grid.dropLines = !grid.dropLines;
         if (in.pressed['i']) hud.showStatus = !hud.showStatus;
         if (in.pressed['l'])
@@ -736,6 +742,7 @@ int run(const Options& opt) {
             hud.dropLines = grid.dropLines;
             hud.autoGain = autoGainOn;
             hud.bloom = renderer.settings.bloom;
+            hud.skyDome = renderer.hasSkyDome() ? int(renderer.settings.skyDome) : -1;
             hud.exposure = renderer.settings.exposure;
             hud.saturation = renderer.settings.saturation;
             hud.starCount = renderer.starCount();

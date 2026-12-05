@@ -89,6 +89,15 @@ struct BloomDisks {
     float disk[SC_MAX_RESOLVED][4];  // centre x, y (uv), radius (fraction of the image height), boost; the shape comes from the HDR alpha
 };
 
+// The sky dome (Sky.metal): the faint stars' glow, a Galactic longitude-latitude map.
+struct SkyUniforms {
+    sc_float4 rayCorner[4];  // world directions through the screen corners: BL, BR, TL, TR
+    sc_float4 eye;           // xyz: the eye (parsecs, from the Sun); w: the dome's radius (parsecs)
+    float scale;             // texel value -> HDR light per pixel (photometry matched to the star points)
+    float saturation;        // as the stars'
+    float viewportWidth, viewportHeight;  // pixels
+};
+
 enum SurfaceBufferIndex { kSurfBufInstances = 0, kSurfBufUniforms = 1 };
 
 #define SC_MAX_SPOTS 24
