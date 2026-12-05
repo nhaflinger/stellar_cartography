@@ -76,10 +76,11 @@ def _with_retries(fn: Callable[[], bytes], what: str, attempts: int = 3) -> byte
     raise ServiceError(f"{what}: {last}")
 
 
-def get(url: str, params: dict[str, str] | None = None, timeout: float = 900, allow_html: bool = False) -> bytes:
+def get(url: str, params: dict[str, str] | None = None, timeout: float = 900, allow_html: bool = False,
+        attempts: int = 3) -> bytes:
     full = url + ("?" + urllib.parse.urlencode(params) if params else "")
     req = urllib.request.Request(full, headers={"User-Agent": USER_AGENT})
-    return _with_retries(lambda: _read(req, timeout, allow_html), full[:100])
+    return _with_retries(lambda: _read(req, timeout, allow_html), full[:100], attempts)
 
 
 def post_multipart(url: str, fields: dict[str, str], files: dict[str, tuple[str, bytes, str]],

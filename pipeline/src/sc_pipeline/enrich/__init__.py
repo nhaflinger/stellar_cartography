@@ -10,10 +10,12 @@ Writes, next to stars.scst (row keys are record indices in stars.scst; spec in d
   solar_system.tsv   the Sun's planets, dwarf planets, notable small bodies and moons: orbital
                      elements, physical data, orientation; image maps in textures/, shape
                      models in shapes/
+  sky_dome.scsk      the sky dome: Gaia DR3's stars fainter than the catalogue, summed into a
+                     Galactic map of surface brightness and colour (the Milky Way's glow)
 and records what was done under "enrichment" in manifest.json.
 
 SIMBAD runs first: the other stages match through its cross-identifiers (Gaia DR3, TIC, WDS).
-Downloads are cached in data/raw/{simbad,planets,wds,solar}/; --refetch downloads again.
+Downloads are cached in data/raw/{simbad,planets,wds,solar,gaia_sky}/; --refetch downloads again.
 """
 
 import json
@@ -23,11 +25,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from . import doubles, exo_maps, net, planets, simbad, solar
+from . import doubles, exo_maps, net, planets, simbad, sky, solar
 from .net import ServiceError
 from .records import load_records
 
-STAGES = ("simbad", "planets", "doubles", "solar")
+STAGES = ("simbad", "planets", "doubles", "solar", "sky")
 
 
 def write_tsv(df: pd.DataFrame, path: Path) -> None:
@@ -91,12 +93,16 @@ def run(build_dir: Path, *, refetch: bool = False, only: list[str] | None = None
         write_tsv(ss, build_dir / "solar_system.tsv")
         report["solar"] = stats
 
+    if "sky" in stages:
+        print("Sky dome (Gaia DR3)")
+        report["sky"] = sky.build(build_dir, refetch)
+
     manifest_path = build_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
     enr = manifest.get("enrichment", {})
     enr.update({k: v for k, v in report.items()})
     enr["generated_utc"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    enr["attribution"] = [simbad.ATTRIBUTION, *planets.ATTRIBUTION, doubles.ATTRIBUTION, *solar.ATTRIBUTION]
+    enr["attribution"] = [simbad.ATTRIBUTION, *planets.ATTRIBUTION, doubles.ATTRIBUTION, *solar.ATTRIBUTION, sky.ATTRIBUTION]
     manifest["enrichment"] = enr
     manifest_path.write_text(json.dumps(manifest, indent=2, default=_json_default))
     return report

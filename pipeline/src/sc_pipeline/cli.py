@@ -63,7 +63,7 @@ def main(argv=None) -> None:
 
     e = sub.add_parser("enrich", help="add SIMBAD, exoplanet and double-star metadata to a build")
     e.add_argument("build_dir", nargs="?", help="build directory (default: data/build/hyg41)")
-    e.add_argument("--only", help="comma-separated stages: simbad,planets,doubles,solar (default: all)")
+    e.add_argument("--only", help="comma-separated stages: simbad,planets,doubles,solar,sky (default: all)")
     e.add_argument("--refetch", action="store_true", help="download the archive data again")
     e.add_argument("--no-eu", action="store_true", help="skip exoplanet.eu (its export is slow)")
     e.set_defaults(func=cmd_enrich)
