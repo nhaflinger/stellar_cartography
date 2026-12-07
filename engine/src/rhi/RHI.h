@@ -125,6 +125,8 @@ public:
     // Indexed draw: 32-bit indices from indexBuffer; the vertex shader's vertex_id is the index.
     virtual void drawIndexed(PrimitiveTopology topology, uint32_t indexCount, Buffer* indexBuffer,
                              size_t indexOffset = 0) = 0;
+    // Fills a mipmapped texture's smaller levels from its first (outside a render pass).
+    virtual void generateMipmaps(Texture* texture) = 0;
     virtual void present(Swapchain* swapchain) = 0;  // present the image last acquired from it
     virtual void commit() = 0;
     virtual void waitUntilCompleted() = 0;

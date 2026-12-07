@@ -1,4 +1,5 @@
-"""Command line: sc-pipeline build hyg41 | sc-pipeline enrich [build dir] | sc-pipeline info <build dir>"""
+"""Command line: sc-pipeline build hyg41 | sc-pipeline enrich [build dir] | sc-pipeline star-tree [build dir]
+| sc-pipeline info <build dir>"""
 
 import argparse
 import json
@@ -49,6 +50,14 @@ def cmd_enrich(args) -> None:
     print(json.dumps(report, indent=2, default=str))
 
 
+def cmd_star_tree(args) -> None:
+    from .enrich import dr4_tree
+
+    d = Path(args.build_dir) if args.build_dir else data_dir() / "build" / "hyg41"
+    stats = dr4_tree.build(d, refetch=args.refetch, limit=args.limit)
+    print(json.dumps(stats, indent=2))
+
+
 def main(argv=None) -> None:
     p = argparse.ArgumentParser(prog="sc-pipeline", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -67,6 +76,13 @@ def main(argv=None) -> None:
     e.add_argument("--refetch", action="store_true", help="download the archive data again")
     e.add_argument("--no-eu", action="store_true", help="skip exoplanet.eu (its export is slow)")
     e.set_defaults(func=cmd_enrich)
+
+    t = sub.add_parser("star-tree", help="Gaia DR4's two billion stars as a streamable octree (about 116 GB "
+                       "downloaded, 100 GB of disk while building, 16 GB written)")
+    t.add_argument("build_dir", nargs="?", help="build directory (default: data/build/hyg41)")
+    t.add_argument("--refetch", action="store_true", help="download the archive data again")
+    t.add_argument("--limit", type=int, help="only the first N of DR4's 2,813 files (testing)")
+    t.set_defaults(func=cmd_star_tree)
 
     i = sub.add_parser("info", help="summarise a build directory")
     i.add_argument("build_dir")

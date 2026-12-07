@@ -14,7 +14,9 @@
 
 namespace sc {
 
-static_assert(sizeof(StarUniforms) == 128, "StarUniforms layout must match the shader");
+static_assert(sizeof(StarUniforms) == 160, "StarUniforms layout must match the shader");
+// Gaia's field stars' vertex_id runs from here, beyond any catalogue index, so no suppression applies.
+static constexpr uint32_t kFieldBase = 1u << 30;
 static_assert(sizeof(TonemapUniforms) == 16, "TonemapUniforms layout must match the shader");
 
 namespace {
@@ -99,6 +101,12 @@ StarRenderer::StarRenderer(rhi::Device& device, rhi::PixelFormat outputFormat) :
             std::fprintf(stderr, "granulation texture: %.0f ms\n",
                          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     }
+    fieldGlowPipeline_ = device_.createRenderPipeline({.vertexEntry = "fieldGlowVertex",
+                                                       .fragmentEntry = "fieldGlowFragment",
+                                                       .colorFormat = rhi::PixelFormat::RGBA16Float,
+                                                       .blend = rhi::BlendMode::Additive,
+                                                       .topology = rhi::PrimitiveTopology::Point,
+                                                       .debugName = "Gaia faint stars into the glow"});
     starPipeline_ = device_.createRenderPipeline({
         .vertexEntry = "starVertex",
         .fragmentEntry = "starFragment",
@@ -218,6 +226,11 @@ void StarRenderer::setFieldStars(const data::StarCatalog& field) {
                                        .debugName = "field star records"});
 }
 
+void StarRenderer::setStarTree(const data::StarTree& tree) {
+    tree_.reset();
+    if (!tree.empty()) tree_ = std::make_unique<StarTreeStream>(device_, tree);
+}
+
 void StarRenderer::updateMoving(const data::StarCatalog& catalog, const DVec3& eye,
                                 const std::function<DVec3(uint32_t)>& position) {
     if (movingCount_ == 0 || catalog.stars.size() != size_t(fixedCount_) + movingCount_) return;
@@ -245,6 +258,13 @@ void StarRenderer::ensureHdrTarget(uint32_t width, uint32_t height) {
     });
 }
 
+float StarRenderer::treeGlowWeightAt(const View& view) const {
+    if (!tree_ || !settings.starTree) return 0.0f;
+    const float eyeFromSun = float(length(view.eye));
+    const float t = std::clamp((eyeFromSun - settings.treeGlowFrom) / std::max(settings.treeGlowTo - settings.treeGlowFrom, 1.0f), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
 void StarRenderer::render(rhi::CommandList& cmd, const View& view, rhi::Texture* output, float magReferenceOffset,
                           const ResolvedStars* resolved, float timeSeconds) {
     ensureHdrTarget(output->width(), output->height());
@@ -267,21 +287,86 @@ void StarRenderer::render(rhi::CommandList& cmd, const View& view, rhi::Texture*
     u.fluxCutoff = settings.fluxCutoff;
     u.saturation = settings.saturation;
 
-    cmd.beginRenderPass({.colorTarget = hdr_.get(), .load = rhi::LoadOp::Clear, .clear = {0, 0, 0, 0}, .label = "stars and surfaces"});
     // Surface brightness to light, as the star points': a point of flux F holds F x pi size^2 / 24
     // of light (see starPointEnergy), so a pixel holds its solid angle's flux times the same
     // factor. Per unit of the dome's (and the nebula cards') values, 10^(-0.4 (S - magZero)).
     // Pixels are taken at the normal field's size (View::photometryFovY), so magnifying keeps it.
     const float pixelArcsec = view.photometryFovY / float(output->height()) * 206264.8f;
     const float pointSize = settings.pointSizeMin * view.pixelScale;
-    // The glow behind the stars (the dome, the nebula cards) is at a fixed exposure: the auto-gain
-    // (magReferenceOffset) only lifts the star points, so the backdrop does not brighten as the
+    // The nebula cards (and, without the star tree, the dome) are at a fixed exposure: the
+    // auto-gain (magReferenceOffset) only lifts the stars, so the backdrop does not brighten as the
     // camera pulls back.
     const float skyMagReference = settings.magReference;
     const float surfaceScale = std::pow(10.0f, -0.4f * (skyMagZero_ - skyMagReference)) * settings.exposure *
                                pixelArcsec * pixelArcsec * 3.14159265f * pointSize * pointSize / 24.0f;
     lastSurfaceScale_ = surfaceScale;
-    if (settings.skyDome && skyTex_) {
+
+    // The star tree: its faint stars' light goes into a half-size glow target first, which the sky
+    // pass adds to the hydrogen glow (and gives the photographic look, as it did the dome's
+    // starlight). One exposure for all the stars: the tree's, its glow included, take the star
+    // points' magnitude reference, auto-gain and photographic gain alike.
+    const bool treeOn = tree_ && settings.starTree;
+    const float treeGlowWeight = treeGlowWeightAt(view);  // 0 at home: the dome
+    const bool treeGlow = treeOn && settings.skyDome && treeGlowWeight > 0.0f;
+    const float photoGain = settings.skyPhoto ? settings.skyPhotoGain : 1.0f;
+    const float autoFactor = std::pow(10.0f, 0.4f * magReferenceOffset);
+    if (treeOn) {
+        StarTreePhotometry ph;
+        ph.magReference = u.magReference;
+        ph.exposure = u.exposure;
+        ph.pointSize = u.pointSizeMin;
+        ph.fluxCutoff = std::max(u.fluxCutoff, settings.treeStarFlux);
+        ph.starSaturation = u.saturation;
+        ph.glowSaturation = settings.skySaturation;
+        tree_->prepare(view, ph);
+    }
+    constexpr uint32_t kBlobScale = 8, kPointScale = 2;
+    constexpr float kPointLevel = 2.0f;  // read at 1/4 of its size: the faint points smoothed as the blobs' target
+    if (treeGlow) {
+        auto target = [&](std::unique_ptr<rhi::Texture>& t, uint32_t scale, bool mips, const char* name) {
+            const uint32_t w = (output->width() + scale - 1) / scale, h = (output->height() + scale - 1) / scale;
+            if (!t || t->width() != w || t->height() != h)
+                t = device_.createTexture({.width = w,
+                                           .height = h,
+                                           .mipmapped = mips,
+                                           .format = rhi::PixelFormat::RGBA16Float,
+                                           .usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderRead,
+                                           .debugName = name});
+        };
+        target(glow_, kBlobScale, false, "star tree glow (subtrees)");
+        target(glowPoints_, kPointScale, true, "star tree glow (faint points)");
+        cmd.beginRenderPass({.colorTarget = glow_.get(), .load = rhi::LoadOp::Clear, .clear = {0, 0, 0, 0}, .label = "star tree glow (subtrees)"});
+        tree_->drawGlowBlobs(cmd, glow_->width(), glow_->height(), float(kBlobScale));
+        cmd.endRenderPass();
+        cmd.beginRenderPass({.colorTarget = glowPoints_.get(), .load = rhi::LoadOp::Clear, .clear = {0, 0, 0, 0}, .label = "star tree glow (faint points)"});
+        tree_->drawGlowPoints(cmd, glowPoints_->width(), glowPoints_->height(), float(kPointScale));
+        if (field_ && settings.fieldStars && !settings.fieldTint) {
+            // Gaia's G < 12 layer: its faint stars cross-fade from points (below) into this glow as
+            // the tree's glow fades in (the composite weighs this target by treeGlowWeight).
+            StarUniforms f = u;
+            f.recordBase = kFieldBase;
+            f.faintFlux = settings.treeStarFlux;
+            f.glowEnergy = 3.14159265f * u.pointSizeMin * u.pointSizeMin / 24.0f / float(kPointScale * kPointScale);
+            f.glowSaturation = settings.skySaturation;
+            // A sample of them (every 8th, with 8 times its light): so crowded, they are smooth
+            // anyway, and blending millions of single pixels into a small patch is slow.
+            f.glowStride = 8;
+            cmd.setPipeline(fieldGlowPipeline_.get());
+            cmd.setBuffer(rhi::ShaderStage::Vertex, kStarBufRecords, field_.get());
+            cmd.setBytes(rhi::ShaderStage::Vertex, kStarBufUniforms, &f, sizeof f);
+            cmd.draw(rhi::PrimitiveTopology::Point, fieldCount_ / f.glowStride, kFieldBase);
+        }
+        cmd.endRenderPass();
+        cmd.generateMipmaps(glowPoints_.get());
+    }
+    if (!blackTex_) {
+        const uint16_t zero[4] = {};
+        blackTex_ = device_.createTexture({.width = 1, .height = 1, .format = rhi::PixelFormat::RGBA16Float, .debugName = "black"});
+        device_.uploadTexture(blackTex_.get(), zero, sizeof zero);
+    }
+
+    cmd.beginRenderPass({.colorTarget = hdr_.get(), .load = rhi::LoadOp::Clear, .clear = {0, 0, 0, 0}, .label = "stars and surfaces"});
+    if (settings.skyDome && (skyTex_ || treeGlow)) {
         SkyUniforms k{};
         const double th = std::tan(0.5 * double(view.fovY)), ta = th * double(view.width) / double(view.height);
         const double cx[4] = {-1, 1, -1, 1}, cy[4] = {-1, -1, 1, 1};
@@ -293,19 +378,28 @@ void StarRenderer::render(rhi::CommandList& cmd, const View& view, rhi::Texture*
         // never nears its edge: the parallax fades smoothly on long trips instead of snapping.
         const float skyRadius = std::max(settings.skyRadiusPc, 3.0f * float(length(view.eye)));
         k.eye = {float(view.eye.x), float(view.eye.y), float(view.eye.z), skyRadius};
-        k.scale = surfaceScale * settings.skyStrength;
+        // With the tree, everything in this pass takes the auto-gain (one exposure for the stars).
+        // The dome's starlight fades out as the tree's glow fades in.
+        k.scale = surfaceScale * settings.skyStrength * (treeOn ? autoFactor : 1.0f);
         k.emission = {skyEmission_[0], skyEmission_[1], skyEmission_[2], settings.emissionStrength};
         k.saturation = settings.skySaturation;
-        k.gain = settings.skyPhoto ? settings.skyPhotoGain : 1.0f;
+        k.gain = photoGain;
         k.contrast = settings.skyPhoto ? settings.skyPhotoContrast : 1.0f;
         k.contrastRef = settings.skyPhotoRef;
+        k.starlight = 1.0f - treeGlowWeight;
+        // The glow holds light per pixel with both gains in; in dome texel units it is divided out.
+        k.glowToTexel = treeGlow ? treeGlowWeight / (surfaceScale * settings.skyStrength * autoFactor * photoGain) : 0.0f;
         k.viewportWidth = float(output->width());
         k.viewportHeight = float(output->height());
         cmd.setPipeline(skyPipeline_.get());
+        k.glowLevel = kPointLevel;
         cmd.setBytes(rhi::ShaderStage::Fragment, 0, &k, sizeof k);
-        cmd.setTexture(rhi::ShaderStage::Fragment, 0, skyTex_.get());
+        cmd.setTexture(rhi::ShaderStage::Fragment, 0, skyTex_ ? skyTex_.get() : blackTex_.get());
+        cmd.setTexture(rhi::ShaderStage::Fragment, 1, treeGlow ? glow_.get() : blackTex_.get());
+        cmd.setTexture(rhi::ShaderStage::Fragment, 2, treeGlow ? glowPoints_.get() : blackTex_.get());
         cmd.draw(rhi::PrimitiveTopology::Triangle, 3);
     }
+    if (treeOn) tree_->drawStars(cmd);
     if (settings.nebulae && !cards_.empty()) {
         cmd.setPipeline(nebulaPipeline_.get());
         for (const Card& card : cards_) {
@@ -335,11 +429,13 @@ void StarRenderer::render(rhi::CommandList& cmd, const View& view, rhi::Texture*
         cmd.draw(rhi::PrimitiveTopology::Point, fixedCount_);
     }
     if (field_ && settings.fieldStars) {
-        // vertex_id runs from kFieldBase, beyond any catalogue index, so no suppression applies.
-        constexpr uint32_t kFieldBase = 1u << 30;
         StarUniforms f = u;
         f.recordBase = kFieldBase;
         f.tint = settings.fieldTint ? 1.0f : 0.0f;
+        if (treeGlow && !settings.fieldTint) {  // its faint stars are partly in the glow (above)
+            f.faintFlux = settings.treeStarFlux;
+            f.faintKeep = 1.0f - treeGlowWeight;
+        }
         cmd.setPipeline(starPipeline_.get());
         cmd.setBuffer(rhi::ShaderStage::Vertex, kStarBufRecords, field_.get());
         cmd.setBytes(rhi::ShaderStage::Vertex, kStarBufUniforms, &f, sizeof f);

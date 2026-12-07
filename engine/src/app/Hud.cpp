@@ -166,8 +166,10 @@ ScreenRect drawStatus(TextRenderer* out, const TextRenderer& text, const View& v
     char rate[48];
     if (st.refreshHz > 0) std::snprintf(rate, sizeof rate, "%.0f fps (%.0f Hz display)", st.fps, st.refreshHz);
     else std::snprintf(rate, sizeof rate, "%.0f fps", st.fps);
-    std::snprintf(where, sizeof where, "%s stars  ·  %s  ·  %s from target  ·  target (%.1f, %.1f, %.1f) pc  ·  H help",
-                  withCommas(st.starCount).c_str(), rate, formatDistance(st.zoomDistancePc).c_str(), st.target.x,
+    char drawn[48] = "";
+    if (st.starsDrawn > 0) std::snprintf(drawn, sizeof drawn, " (%.1f M drawn)", double(st.starsDrawn) / 1e6);
+    std::snprintf(where, sizeof where, "%s stars%s  ·  %s  ·  %s from target  ·  target (%.1f, %.1f, %.1f) pc  ·  H help",
+                  withCommas(st.starCount).c_str(), drawn, rate, formatDistance(st.zoomDistancePc).c_str(), st.target.x,
                   st.target.y, st.target.z);
 
     float x = 24 * s;

@@ -31,6 +31,7 @@ add_executable(stellar
     src/data/StarExtras.cpp
     src/data/StarInfo.cpp
     src/data/StarCatalog.cpp
+    src/data/StarTree.cpp
     src/render/Bloom.cpp
     src/render/Camera.cpp
     src/render/GridLayer.cpp
@@ -42,6 +43,7 @@ add_executable(stellar
     src/render/PlanetRenderer.cpp
     src/render/ResolvedStars.cpp
     src/render/StarRenderer.cpp
+    src/render/StarTreeStream.cpp
     src/render/TextRenderer.cpp
     src/rhi/RHIFactory.cpp
 )

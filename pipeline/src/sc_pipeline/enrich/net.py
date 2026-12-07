@@ -4,6 +4,7 @@ Every download is written to data/raw/<source>/ first (via a .part file, so an i
 download is never mistaken for a complete one) and reused on later runs unless refetch=True.
 """
 
+import http.client
 import ssl
 import time
 import urllib.error
@@ -68,7 +69,7 @@ def _with_retries(fn: Callable[[], bytes], what: str, attempts: int = 3) -> byte
     for i in range(attempts):
         try:
             return fn()
-        except (urllib.error.URLError, TimeoutError, ServiceError, ConnectionError) as e:
+        except (urllib.error.URLError, TimeoutError, ServiceError, ConnectionError, http.client.HTTPException) as e:
             last = e
             if isinstance(e, urllib.error.HTTPError) and 400 <= e.code < 500 and e.code != 429:
                 break  # a bad request will not get better

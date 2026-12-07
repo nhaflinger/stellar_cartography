@@ -17,6 +17,7 @@ The pipeline writes one directory per build, e.g. `data/build/hyg41/`:
 | `exoplanet_styles.tsv` | *Enrichment:* the illustrative look of each kind of exoplanet (`planet_class`) |
 | `gaia_stars.scst` | *Enrichment:* Gaia DR3's stars to G = 12 that the catalogue lacks, as points (the `stars.scst` record format) |
 | `sky_dome.scsk` | *Enrichment:* the sky dome: the glow of the stars fainter than every star drawn as a point (Gaia DR3) and of hydrogen (H-alpha), a Galactic map |
+| `star_tree/` | *Star tree:* Gaia DR4's stars fainter than G = 12 (about two billion) as a brightest-first octree for the engine to stream (`sc-pipeline star-tree`; the engine streams it when run with `SC_TREE=1`, still experimental) |
 | `sky_labels.tsv` | *Enrichment:* names of the sky's features that are not stars (galaxies, large nebulae, remnants, dark clouds), with their direction and size |
 | `textures/` | *Enrichment:* global image maps of Solar System bodies, and the exoplanet style maps |
 | `shapes/` | *Enrichment:* shape models (meshes) of irregular Solar System bodies |
@@ -410,7 +411,77 @@ Then `width × height` texels of 4 half floats (RGBA, 8 bytes), row by row. Row 
 
 The Gaia query runs in 48 pieces (source_id ranges, one per HEALPix level-1 pixel; a piece the archive is slow on is split in four), cached in `data/raw/gaia_sky/`. The H-alpha map (`lambda_halpha_fwhm06_0512.fits`, from NASA LAMBDA) is cached in `data/raw/halpha/`.
 
+## `star_tree/` (version 1, little-endian)
+
+Gaia DR4's sources from G = 12 down (1,996,980,945 of its 2,000,033,276; brighter ones are the catalogue's and `gaia_stars.scst`'s), built by `sc-pipeline star-tree` into an octree around the Sun. Each node holds the **brightest** 32,768 stars of its cube (by absolute magnitude) and hands the rest to its eight children, so the stars a view can show sit near the top; a node too faint to open is drawn as the light it stores for its whole subtree.
+
+**`nodes.bin`:** an 8,192-byte header, then the nodes (root first; a node's index is its position).
+
+| Header field | Type | |
+|---|---|---|
+| magic | 4 bytes | `SCTR` |
+| version | uint16 | 1 |
+| header_bytes | uint16 | 8192 |
+| node_count | uint32 | |
+| point_count | uint64 | |
+| root_half | float64 | pc: the root cube is ±131,072 pc around the Sun |
+| node_capacity | uint32 | 32,768 |
+| m_zero, m_step | float32 ×2 | absolute V = m_zero + code × m_step (−10, 0.125) |
+| mag_min | float32 | 12: the tree holds sources from this G down |
+| node_bytes | uint32 | 160 |
+| colour table | float32 ×256×4 | linear RGB (brightest channel 1, fourth unused) per colour code |
+
+| Node field | Type | |
+|---|---|---|
+| center | float64 ×3 | pc, Galactic frame |
+| half | float64 | half the cube's edge, pc |
+| first | uint64 | index of its first point in `points.bin` |
+| count | uint32 | its own points (≤ 32,768) |
+| depth | uint8 | root 0 (+3 bytes padding) |
+| child | int32 ×8 | node index per octant (bit 0: +x, bit 1: +y, bit 2: +z), −1 none |
+| m_bright, m_faint | float32 | brightest and faintest absolute V of its own points |
+| m_bright_below | float32 | brightest absolute V in its children's subtrees (+∞ if none) |
+| own_*, all_* | 8 × float32 each | its own points' and its whole subtree's light: `lum` (Σ 10^(−0.4 M)), `r g b` (light-weighted colour), `cx cy cz` (light-weighted centroid, pc), `rad` (light-weighted RMS distance from it, pc); then 4 bytes padding |
+
+**`points.bin`:** 8 bytes a star, node by node (each node's `count` points from `first`), sorted brightest first within a node (by `m` code, ascending), so the stars a view can show as points are a prefix of a node's points.
+
+| Field | Type | |
+|---|---|---|
+| x, y, z | uint16 ×3 | position in the node's cube: center − half + (q + 0.5) / 65536 × 2 half |
+| m | uint8 | absolute V code (see the header; as seen, without extinction) |
+| c | uint8 | colour code: BP − RP = −0.5 + code / 51; 255 unknown (drawn as BP − RP 1) |
+
+**`light.bin`:** each node's light grid: its whole subtree's light binned into 8 × 8 × 8 cells of its cube, so a node too far to open can be drawn as soft blobs that keep the shape of its light (dust lanes, star clouds) rather than as one blob. Only non-empty cells are stored. A 64-byte header, then per node (in node order) its range of cells, then the cells.
+
+| Header field | Type | |
+|---|---|---|
+| magic | 4 bytes | `SCTL` |
+| version | uint16 | 1 |
+| header_bytes | uint16 | 64 |
+| node_count | uint32 | as `nodes.bin` |
+| grid | uint32 | 8: cells per axis |
+| cell_count | uint32 | all nodes' cells |
+
+| Per node | Type | |
+|---|---|---|
+| first, count | uint32 ×2 | its cells: `count` from index `first` |
+
+| Cell field | Type | |
+|---|---|---|
+| cell | uint16 | ix + grid (iy + grid iz), ix along +x from the cube's low corner |
+| lum | float16 | its fraction of the subtree's light (`all_lum`; a node's fractions sum to 1) |
+| r, g, b | uint8 ×3 | light-weighted colour, linear, brightest channel 255 (+1 byte padding) |
+
+About 94 M cells (750 MB) for the DR4 tree; a node's grid sums its own points and its children's grids, so the whole file is built in one pass from the leaves up (about a minute).
+
+- **Distance** (each source keeps its exact direction):
+  - 1 / parallax where the parallax is good to 20 % (255 M);
+  - else DR4's photometric distance, `distance_gspphot` (742 M);
+  - else a draw from a prior (968 M): the density of distances of stars of the same G (1-mag bins) in the same direction (HEALPix level 4, coarser where the sample is thin), estimated from a random 2.4 M-source sample of DR3 with Bailer-Jones et al. (2021) distances, multiplied by the source's own parallax likelihood. The draw is fixed by the source_id, so a rebuild puts every star in the same place.
+  - In the Magellanic Clouds' fields (LMC 9°, SMC 5° radius), sources the astrometry does not rule out (a parallax or proper motion inconsistent with membership; below G = 20 only a good parallax) are placed at the Cloud's distance (49.59 kpc, Pietrzyński et al. 2019; 62.44 kpc, Graczyk et al. 2020) with a Gaussian depth spread of 1 and 3 kpc (33 M). The prior leaves out its sample's stars in those fields.
+- **Brightness and colour:** as `gaia_stars.scst` (V from G and BP − RP; colour from BP − RP).
+- **Build:** DR4's `GaiaSource` (2,813 Parquet files, 581 GB) is read over HTTP range requests, only the ten columns needed (about 116 GB), into `data/raw/gaia_dr4/columns/` (63 GB, zstd). Per-source records go to `data/raw/gaia_dr4/stage1/` (36 GB); nodes too large for memory are split on disk. All three can be deleted once the tree is built; a rerun downloads again. About 16 minutes for the records, 73 for the tree and 1 for the light grids on 8 cores, plus the download.
+
 ## Planned (not yet implemented)
 
-- An octree-tiled variant for Gaia-scale builds (each node a small SCST-like block, brightest first), streamed from disk.
 - Merged builds: Gaia stars plus Hipparcos bright stars, deduplicated with a cross-match.

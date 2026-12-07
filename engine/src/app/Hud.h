@@ -25,7 +25,8 @@ struct HudState {
     float exposure = 1.0f;
     float exposureBoost = 1.0f;  // > 1: exposing for a nebula
     float saturation = 1.0f;
-    uint32_t starCount = 0;
+    uint64_t starCount = 0;    // every star shown: the catalogue's, Gaia's G < 12 and the star tree's
+    uint64_t starsDrawn = 0;   // of them, drawn as points this frame (0: all of them)
     float fps = 0.0f;
     float refreshHz = 0.0f;  // display refresh, the frame-rate cap with vsync (0 = uncapped/unknown)
     double zoomDistancePc = 0.0;  // camera distance from the orbit target
