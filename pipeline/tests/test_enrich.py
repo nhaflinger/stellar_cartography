@@ -635,3 +635,57 @@ def test_galaxy_card_replaces_its_dome_light():
                           "north_deg": 0.0, "galaxy": 1}])
     assert sky.flatten_galaxies(img, nebs) == 1
     assert np.allclose(img[np.ix_(rows, cols)][..., :3], 0.1, atol=1e-5)
+
+
+def test_star_tree_keeps_every_star_and_its_light(tmp_path, monkeypatch):
+    from sc_pipeline.enrich import dr4_tree as t
+    monkeypatch.setattr(t, "NODE_CAPACITY", 100)
+    monkeypatch.setattr(t, "MEMORY_LIMIT", 3000)
+    monkeypatch.setattr(t, "STREAM_BLOCK", 1000)
+    monkeypatch.setattr(t.net, "raw_dir", lambda s: tmp_path / s)
+    rng = np.random.default_rng(3)
+    n = 10_000
+    rec = np.zeros(n, t.STAGE1)
+    for ax in "xyz":
+        rec[ax] = rng.normal(0, 500, n)
+    rec["m"] = rng.uniform(-5, 15, n)
+    rec["c"] = rng.integers(0, 256, n)
+    parts = [tmp_path / f"s{k}.npy" for k in range(3)]
+    for k, p in enumerate(parts):
+        np.save(p, rec[k::3])
+    (tmp_path / "build").mkdir()
+    stats = t.build_tree(tmp_path / "build", parts)
+    assert stats["stars"] == n
+    head = (tmp_path / "build" / "star_tree" / "nodes.bin").read_bytes()
+    nodes = np.frombuffer(head[t.HEADER:], t.NODE)
+    pts = np.fromfile(tmp_path / "build" / "star_tree" / "points.bin", t.POINT)
+    assert nodes["count"].sum() == n == len(pts)
+    root = nodes[0]
+    L = 10 ** (-0.4 * rec["m"].astype(np.float64))
+    assert abs(root["all_lum"] / L.sum() - 1) < 1e-4
+    # Brightest first: every node's own stars are at least as bright as anything below it.
+    inner = nodes[(nodes["child"] >= 0).any(axis=1)]
+    assert (inner["m_faint"] <= inner["m_bright_below"] + 1e-6).all()
+    # Points decode back inside their node's cube.
+    for nd in nodes[:20]:
+        p = pts[nd["first"]:nd["first"] + nd["count"]]
+        x = nd["center"][0] - nd["half"] + (p["x"] + 0.5) / 65536 * 2 * nd["half"]
+        assert (np.abs(x - nd["center"][0]) <= nd["half"]).all()
+
+
+def test_dr4_distances_follow_the_rules():
+    from sc_pipeline.enrich import dr4_distance as dd
+    # A prior whose every cell holds distances 100..10,000 pc.
+    sample = pd.DataFrame({"hpx": np.repeat(np.arange(12 * 4 ** dd.PRIOR_LEVEL), 50) % (12 * 4 ** dd.PRIOR_LEVEL),
+                           "gbin": 5, "dist": np.tile(np.geomspace(100, 10_000, 50), 12 * 4 ** dd.PRIOR_LEVEL)})
+    prior = dd.Prior(sample)
+    sid = np.array([2 ** 35 * 1000, 2 ** 35 * 2000, 2 ** 35 * 3000, 2 ** 35 * 4000], np.int64)
+    t = pd.DataFrame({"source_id": sid, "ra": [10.0, 10.0, 10.0, 80.9], "dec": [40.0, 40.0, 40.0, -69.8],
+                      "parallax": [10.0, 0.5, 1.0, 0.02], "parallax_error": [0.1, 1.0, 0.3, 0.2],
+                      "pmra": [0, 0, 0, 1.85], "pmdec": [0, 0, 0, 0.3],
+                      "phot_g_mean_mag": [15.0, 17.5, 17.5, 19.0], "distance_gspphot": [np.nan, 2500.0, np.nan, 900.0]})
+    d, how = dd.distances(t, prior)
+    assert list(how) == [dd.BY_PARALLAX, dd.BY_GSPPHOT, dd.BY_PRIOR, dd.BY_CLOUD]
+    assert abs(d[0] - 100.0) < 1e-6 and d[1] == 2500.0
+    assert 600 < d[2] < 1700          # parallax 1.0 +- 0.3 picks prior samples near 1 kpc
+    assert 40_000 < d[3] < 60_000     # in the LMC
