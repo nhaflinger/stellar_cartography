@@ -79,6 +79,18 @@ Layout: `src/rhi/` holds the GPU abstraction (Metal backend in `rhi/metal/`). `s
 
 Data goes under `data/`. Set `SC_DATA_DIR` to put it somewhere else, such as an external drive. The output format is specified in [docs/data-format.md](docs/data-format.md).
 
+## Rendering strategy
+
+The engine draws only the stars a view can resolve, and everything else as summed light, within a fixed point budget. The bar is 60 fps; the GPU is limited by how many points (vertices) it processes, not by pixel fill, so the budgets count points.
+
+- **Star tree:** Gaia DR4's two billion stars are a brightest-first octree around the Sun (`star_tree/`). The root cube is 262 kpc across; each node keeps the 32,768 most luminous stars of its cube, stored brightest first, and hands the rest to its eight children (205,702 nodes, 17 levels at most). Nodes split where stars are dense, so they are small near the Sun and in the disc, and large in the halo.
+- **Streaming:** each view opens the nodes it needs, brightest first, within about 16 million points. Bright stars are drawn as points; faint ones are summed into a glow layer, the Milky Way's unresolved light, drawn from a sample of about 2 million points (every Nth star, carrying N stars' light).
+- **Light grids:** every node also stores its whole subtree's light in 8 × 8 × 8 cells of its cube (`light.bin`). A node left closed is drawn as one soft point per cell, so distant regions keep their dust lanes and star clouds.
+- **Layers:** the Gaia DR3 points (G < 12) fade into the glow as the camera moves out; the sky dome behind holds the light of fainter stars and the hydrogen glow; image cards hold the nebulae and galaxies, and the dome leaves out what they hold, so no light is drawn twice.
+- **Exposure:** the tree gives the right brightness at every distance, so auto-gain starts off when it is loaded. A view held on a nebula stretches only the nebulae and the hydrogen glow, not the stars.
+
+With the tree, GPU time on the development Mac is about 7 to 14 ms a frame from 12 pc to 1.5 kpc out. The formats are in [docs/data-format.md](docs/data-format.md).
+
 ## Data credits
 
 - HYG Database v4.1, astronexus (David Nash), [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). It is derived from Hipparcos, the Yale Bright Star Catalog and the Gliese Catalog of Nearby Stars. Builds derived from it carry the same licence.
