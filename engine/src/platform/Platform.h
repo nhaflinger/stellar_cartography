@@ -106,6 +106,9 @@ bool writePNG(const std::string& path, uint32_t width, uint32_t height, const ui
 // Safe to call from any thread. Returns false on failure.
 bool loadImage(const std::string& path, uint32_t& width, uint32_t& height, std::vector<uint8_t>& bgra);
 
+// A camera shutter's click (the system's own sound), for a screenshot. Returns at once.
+void playShutterSound();
+
 // Scope for OS-managed temporaries (Objective-C autorelease pool on macOS; no-op elsewhere).
 class FrameScope {
 public:
