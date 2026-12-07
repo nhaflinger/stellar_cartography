@@ -25,8 +25,8 @@ struct StarRenderSettings {
     float pointSizeMax = 40.0f; // points
     float fluxCutoff = 1.5e-3f;
     float displayExposure = 1.0f;  // tone-mapping exposure
-    // A camera-like exposure on top, for everything alike (the app raises it while the view is
-    // held on a nebula, exposing for the nebula as its photograph was).
+    // An exposure for the nebulae alone: the cards and the hydrogen glow, not the stars (the app
+    // raises it while the view is held on a nebula, stretching it as its photograph was).
     float exposureBoost = 1.0f;
 
     bool bloom = true;
@@ -108,7 +108,7 @@ public:
     static float nebulaFade(const data::Nebula& n, const DVec3& eye);
     // The light (HDR, before the display exposure) of a nebula image's brightest texel, as last
     // drawn; 0 before the first frame.
-    float nebulaPeakLight(const data::Nebula& n) const { return lastSurfaceScale_ * n.peak * settings.nebulaStrength; }
+    float nebulaPeakLight(const data::Nebula& n) const { return lastSurfaceScale_ * n.exposePeak * settings.nebulaStrength; }
 
     // magReferenceOffset (the zoom-dependent auto gain) is added to settings.magReference for every
     // star point, the catalogue's and Gaia's; the dome and nebula cards keep settings.magReference.

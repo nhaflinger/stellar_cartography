@@ -165,6 +165,7 @@ void StarRenderer::setSkyDome(const data::SkyDome& dome) {
 void StarRenderer::setNebulae(const data::Nebulae& nebulae, const std::string& buildDir) {
     cards_.clear();
     for (const data::Nebula& n : nebulae.all()) {
+        if (n.texture.empty()) continue;  // a dark cloud: nothing to draw
         uint32_t w = 0, h = 0;
         std::vector<uint8_t> bgra;
         if (!platform::loadImage(buildDir + "textures/" + n.texture, w, h, bgra)) {
@@ -381,7 +382,8 @@ void StarRenderer::render(rhi::CommandList& cmd, const View& view, rhi::Texture*
         // With the tree, everything in this pass takes the auto-gain (one exposure for the stars).
         // The dome's starlight fades out as the tree's glow fades in.
         k.scale = surfaceScale * settings.skyStrength * (treeOn ? autoFactor : 1.0f);
-        k.emission = {skyEmission_[0], skyEmission_[1], skyEmission_[2], settings.emissionStrength};
+        // The nebula exposure brightens the hydrogen glow with the cards, not the stars.
+        k.emission = {skyEmission_[0], skyEmission_[1], skyEmission_[2], settings.emissionStrength * settings.exposureBoost};
         k.saturation = settings.skySaturation;
         k.gain = photoGain;
         k.contrast = settings.skyPhoto ? settings.skyPhotoContrast : 1.0f;
@@ -405,7 +407,7 @@ void StarRenderer::render(rhi::CommandList& cmd, const View& view, rhi::Texture*
         for (const Card& card : cards_) {
             const data::Nebula& n = *card.nebula;
             const float fade = nebulaFade(n, view.eye);
-            const float scale = surfaceScale * n.peak * settings.nebulaStrength;
+            const float scale = surfaceScale * n.peak * settings.nebulaStrength * settings.exposureBoost;
             if (fade <= 0.0f) continue;
             NebulaUniforms nu{};
             std::memcpy(nu.viewProj.m, view.viewProj.m, sizeof nu.viewProj.m);
@@ -495,7 +497,7 @@ void StarRenderer::render(rhi::CommandList& cmd, const View& view, rhi::Texture*
     if (settings.bloom) bloom_.apply(cmd, hdr_.get(), resolved ? &resolved->bloomDisks() : nullptr);
 
     rhi::Texture* bloomTex = bloom_.result() ? bloom_.result() : hdr_.get();
-    TonemapUniforms t{settings.displayExposure * settings.exposureBoost, settings.bloom && bloom_.result() ? settings.bloomStrength : 0.0f,
+    TonemapUniforms t{settings.displayExposure, settings.bloom && bloom_.result() ? settings.bloomStrength : 0.0f,
                       float(output->width()), float(output->height())};
     cmd.beginRenderPass({.colorTarget = output, .load = rhi::LoadOp::DontCare, .label = "tonemap"});
     cmd.setPipeline(tonemapPipeline_.get());

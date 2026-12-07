@@ -54,8 +54,12 @@ bool Nebulae::load(const std::string& buildDir) {
         n.northDeg = t.num("north_deg");
         n.vmag = float(t.num("vmag"));
         n.peak = float(t.num("peak"));
+        const double ep = t.num("expose_peak");  // NaN (absent or empty): the card's own peak
+        n.exposePeak = ep > 0 ? float(ep) : n.peak;
         n.galaxy = t.num("galaxy") == 1.0;  // NaN (no column) is false
-        if (!(n.distPc > 0 && n.widthArcmin > 0 && n.heightArcmin > 0 && n.peak > 0) || n.texture.empty()) continue;
+        // A card without an image (a dark cloud) is a name, a place and a description.
+        if (!(n.distPc > 0 && n.widthArcmin > 0 && n.heightArcmin > 0)) continue;
+        if (!n.texture.empty() && !(n.peak > 0)) continue;
 
         // Seen from the Sun: north up, east left (west right), then turned so north is northDeg
         // clockwise of the image's vertical.
@@ -68,7 +72,8 @@ bool Nebulae::load(const std::string& buildDir) {
         n.center = n.normal * n.distPc;
         n.halfRight = right * (n.distPc * std::tan(0.5 * n.widthArcmin / 60.0 * kDeg));
         n.halfUp = up * (n.distPc * std::tan(0.5 * n.heightArcmin / 60.0 * kDeg));
-        if (const uint32_t w = pngWidth(buildDir + "textures/" + n.texture)) n.texelArcsec = float(n.widthArcmin * 60.0 / w);
+        if (n.texture.empty()) n.texelArcsec = 0.0f;
+        else if (const uint32_t w = pngWidth(buildDir + "textures/" + n.texture)) n.texelArcsec = float(n.widthArcmin * 60.0 / w);
         all_.push_back(std::move(n));
     }
     return !all_.empty();

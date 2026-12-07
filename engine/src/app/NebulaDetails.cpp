@@ -113,11 +113,11 @@ ScreenRect NebulaDetailsPanel::layout(TextRenderer* out, const TextRenderer& tex
     rows.push_back({"Distance", formatDistance(n.distPc)});
     if (!n.distRef.empty()) rows.push_back({"From", n.distRef});
     const double wPc = 2.0 * length(n.halfRight), hPc = 2.0 * length(n.halfUp);
-    rows.push_back({"Image field", formatAngle(n.widthArcmin) + " × " + formatAngle(n.heightArcmin) + "  ·  " +
+    rows.push_back({n.texture.empty() ? "Extent" : "Image field", formatAngle(n.widthArcmin) + " × " + formatAngle(n.heightArcmin) + "  ·  " +
                                        formatLy(wPc) + " × " + formatLy(hPc)});
     if (n.texelArcsec > 0) rows.push_back({"Resolution", fmt("%.2g″ per pixel", n.texelArcsec)});
     if (n.vmag > 0) rows.push_back({"Brightness", fmt(n.galaxy ? "V %.1f (whole galaxy)" : "V %.1f (whole nebula)", n.vmag)});
-    rows.push_back({"Image", n.credit + (n.licence.empty() ? "" : "  ·  " + n.licence)});
+    if (!n.credit.empty()) rows.push_back({"Image", n.credit + (n.licence.empty() ? "" : "  ·  " + n.licence)});
 
     float keyW = 0;
     for (const auto& r : rows) keyW = std::max(keyW, text.measure(r.first));

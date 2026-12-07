@@ -25,7 +25,6 @@ add_executable(stellar
     src/data/Labels.cpp
     src/data/Nebulae.cpp
     src/data/SkyDome.cpp
-    src/data/SkyLabels.cpp
     src/data/SolarSystem.cpp
     src/data/ExoPlanets.cpp
     src/data/StarExtras.cpp

@@ -44,6 +44,14 @@ void LabelLayer::layout(const View& view, const StarRenderSettings& stars, float
     const float magRef = stars.magReference + magReferenceOffset;
     const float sizeMin = stars.pointSizeMin * view.pixelScale, sizeMax = stars.pointSizeMax * view.pixelScale;
 
+    // The Sun's place on screen: a planet is named however faint, once it is clear of it.
+    const DVec3 sunRel = DVec3{} - view.eye;
+    const Vec4 sunClip = view.viewProj * Vec4{float(sunRel.x), float(sunRel.y), float(sunRel.z), 1.0f};
+    const bool sunAhead = sunClip.w > 0;
+    const float sunX = sunAhead ? (sunClip.x / sunClip.w * 0.5f + 0.5f) * W : 0.0f;
+    const float sunY = sunAhead ? (0.5f - sunClip.y / sunClip.w * 0.5f) * H : 0.0f;
+    const float clearOfSun = 40.0f * view.pixelScale;
+
     scratch_.clear();
     for (const auto& l : labels_) {
         const std::string* str = !l.name.empty() ? &l.name : nullptr;
@@ -60,11 +68,20 @@ void LabelLayer::layout(const View& view, const StarRenderSettings& stars, float
         if (planets && planets->diskPixels(l.index) > 0) flux = std::max(flux, 10.0f);
         auto shown = opacity_.find(l.index);
         const bool wasShown = shown != opacity_.end() && shown->second > 0;
-        if (flux < minFlux * (wasShown ? 0.6f : 1.0f)) continue;  // hysteresis on the threshold too
+        const bool planet = bodies && bodies->isBody(l.index) && !bodies->isExoplanet(l.index) &&
+                            bodies->body(l.index).kind == "planet";
+        if (flux < minFlux * (wasShown ? 0.6f : 1.0f) && !planet) continue;  // hysteresis on the threshold too
 
         Vec4 clip = view.viewProj * Vec4{float(rel.x), float(rel.y), float(rel.z), 1.0f};
         if (clip.w <= 0) continue;
         float nx = clip.x / clip.w, ny = clip.y / clip.w;
+        if (planet && flux < minFlux) {
+            // One of the eight planets, too faint to be named by brightness: named anyway where it
+            // stands clear of the Sun (from afar they all sit on it), as bright as the threshold.
+            const float px = (nx * 0.5f + 0.5f) * W, py = (0.5f - ny * 0.5f) * H;
+            if (sunAhead && std::hypot(px - sunX, py - sunY) < clearOfSun) continue;
+            flux = minFlux;
+        }
         if (nx < -1.02f || nx > 1.02f || ny < -1.02f || ny > 1.02f) continue;
         if (resolved && resolved->occludes(rel, l.index)) continue;  // behind a resolved star
         if (planets && planets->occludes(rel, l.index)) continue;    // or a planet
@@ -74,6 +91,7 @@ void LabelLayer::layout(const View& view, const StarRenderSettings& stars, float
         float r2 = nx * nx * (W / H) * (W / H) + ny * ny;
         float centreBoost = 1.0f + 50.0f * std::exp(-r2 / (2.0f * 0.05f * 0.05f));
         float priority = flux * (l.name.empty() ? 1.0f : 4.0f) * centreBoost * (wasShown ? 4.0f : 1.0f);
+        if (planet) priority = std::max(priority, 1e6f);  // the planets are named before any star
         scratch_.push_back({&l, str, (nx * 0.5f + 0.5f) * W, (0.5f - ny * 0.5f) * H, flux, priority,
                             0.5f * starPointSize(flux, sizeMin, sizeMax)});
     }
