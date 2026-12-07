@@ -11,6 +11,7 @@
 #include "data/StarCatalog.h"
 #include "render/Bloom.h"
 #include "render/ResolvedStars.h"
+#include "render/StarTreeStream.h"
 #include "render/View.h"
 #include "rhi/RHI.h"
 
@@ -61,6 +62,15 @@ struct StarRenderSettings {
     // the light of the stars fainter than them, the Milky Way is made of them.
     bool fieldStars = true;
     bool fieldTint = false;        // draw them in a flat green, to tell them from the catalogue's
+    // The star tree (setStarTree): Gaia DR4's fainter stars, streamed. Its stars bright enough to see
+    // are points; the rest are a glow that replaces the dome's starlight away from the Sun.
+    bool starTree = true;
+    // A tree star is a point once its flux reaches this (else it is part of the glow): the glow is
+    // where the Milky Way's dust lanes show, and a field of countless barely visible points hides them.
+    float treeStarFlux = 0.04f;
+    // Near the Sun the dome is the faint stars' glow (exact from here, at 0.2 deg); the tree's glow
+    // takes over as the eye leaves, between these distances from the Sun (parsecs).
+    float treeGlowFrom = 200.0f, treeGlowTo = 800.0f;
 };
 
 // Draws a star catalog into an HDR target with additive point sprites, then tone-maps to output.
@@ -87,6 +97,12 @@ public:
     // (never picked, labelled or suppressed). Uploaded once.
     void setFieldStars(const data::StarCatalog& field);
     uint32_t fieldStarCount() const { return fieldCount_; }
+    // The star tree (data::StarTree, kept by reference: it must outlive the renderer's use of it).
+    void setStarTree(const data::StarTree& tree);
+    bool hasStarTree() const { return tree_ != nullptr; }
+    StarTreeStream* starTree() { return tree_.get(); }
+    // Loads the nodes a view wants before the first frame (startup, screenshots).
+    void warmUpStarTree(const View& view) { if (tree_) tree_->warmUp(view); }
     // How much of a nebula's card shows from `eye`: 1 near Earth's line of sight, fading out as the
     // view turns more than ~25 degrees away from it (the image is only right from near Earth).
     static float nebulaFade(const data::Nebula& n, const DVec3& eye);
@@ -97,6 +113,9 @@ public:
     // magReferenceOffset (the zoom-dependent auto gain) is added to settings.magReference for every
     // star point, the catalogue's and Gaia's; the dome and nebula cards keep settings.magReference.
     // resolved: stars currently drawn as disks (may be null). timeSeconds animates surfaces.
+    // How much of the sky's starlight comes from the star tree's glow rather than the dome: 0 near
+    // the Sun, rising to 1 between settings.treeGlowFrom and treeGlowTo (0 without the tree).
+    float treeGlowWeightAt(const View& view) const;
     void render(rhi::CommandList& cmd, const View& view, rhi::Texture* output, float magReferenceOffset = 0.0f,
                 const ResolvedStars* resolved = nullptr, float timeSeconds = 0.0f);
 
@@ -112,6 +131,7 @@ private:
     std::unique_ptr<rhi::RenderPipeline> tonemapPipeline_;
     std::unique_ptr<rhi::RenderPipeline> surfacePipeline_;
     std::unique_ptr<rhi::RenderPipeline> skyPipeline_;
+    std::unique_ptr<rhi::RenderPipeline> fieldGlowPipeline_;  // Gaia's faint G < 12 stars into the tree's glow
     std::unique_ptr<rhi::Texture> skyTex_;
     float skyMagZero_ = 20.0f;
     float skyEmission_[3] = {1, 0, 0};
@@ -131,6 +151,10 @@ private:
     size_t movingRingIndex_ = 0;
     rhi::Buffer* moving_ = nullptr;  // this frame's
     uint32_t fixedCount_ = 0, movingCount_ = 0;
+    std::unique_ptr<StarTreeStream> tree_;
+    std::unique_ptr<rhi::Texture> glow_;        // the star tree's unopened subtrees' light, 1/8 size
+    std::unique_ptr<rhi::Texture> glowPoints_;  // its opened nodes' faint points, half size, mipmapped
+    std::unique_ptr<rhi::Texture> blackTex_;  // bound when there is no dome or glow
     std::unique_ptr<rhi::Buffer> field_;
     uint32_t fieldCount_ = 0;
     std::unique_ptr<rhi::Texture> hdr_;

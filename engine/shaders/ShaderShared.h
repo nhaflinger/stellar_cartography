@@ -39,6 +39,60 @@ struct StarUniforms {
     float saturation;       // 1 = physical blackbody hue
     unsigned int recordBase;  // index of the bound buffer's first record (vertex_id is the catalogue index)
     float tint;               // 1: every star in a flat marker colour (shows which layer it is in)
+    // With the star tree's glow: stars fainter than faintFlux fade out of the points by faintKeep
+    // (and into the glow, fieldGlowVertex). faintFlux 0: no fading.
+    float faintFlux;
+    float faintKeep;
+    float glowEnergy;         // fieldGlowVertex: a glow pixel's light per unit flux
+    float glowSaturation;     // fieldGlowVertex: the glow's colour saturation
+    unsigned int glowStride;  // fieldGlowVertex: every glowStride-th star, with glowStride times its light
+    float _pad0, _pad1, _pad2;
+};
+
+// The star tree (Stars.metal, render/StarTreeStream). Opened nodes' points are drawn twice over,
+// each point once: the stars bright enough to see as points into the HDR target (treeStarVertex),
+// the rest as single pixels into a half-size glow target (treeGlowVertex), with the unopened
+// subtrees as soft blobs of their summed light (treeSplatVertex). The sky shader adds the glow to
+// the hydrogen glow and gives it the photographic look, as it did the dome's starlight.
+enum TreeBufferIndex { kTreeBufPoints = 0, kTreeBufDraw = 1, kTreeBufUniforms = 2, kTreeBufTable = 3 };
+
+// One node's points (per draw call: vertex_id runs over the range of its points drawn).
+struct TreeDraw {
+    float originX, originY, originZ;  // the node cube's low corner, eye-relative (parsecs)
+    float step;                       // parsecs per position unit (2 half / 65536)
+    unsigned int base;                // its slot's first point in the pool
+    unsigned int first, stride;       // the glow pass: points first, first + stride, ... (each counts stride times)
+    unsigned int _pad0;
+};
+
+struct TreeSplat {
+    float cx, cy, cz;   // light-weighted centroid, eye-relative (parsecs)
+    float sigma;        // spread along each axis (parsecs)
+    float r, g, b;      // colour (linear, saturated as the glow)
+    float flux;         // its flux at 1 parsec (as a point's, so flux at d is flux / d^2)
+};
+
+// An unopened node drawn as its light grid (light.bin): one instance per non-empty cell.
+struct TreeGridDraw {
+    float originX, originY, originZ;  // the node cube's low corner, eye-relative (parsecs)
+    float edge;                       // a cell's edge (parsecs)
+    float flux;                       // the subtree's flux at 1 parsec (a cell holds its fraction)
+    float sigma;                      // a cell's blob spread (parsecs)
+    unsigned int first;               // its first cell in the cell buffer
+    unsigned int count;               // its cells
+};
+
+// The table (256 float4, per draw pass): rgb = colour per colour code (saturated for the pass),
+// w = flux at 1 parsec per magnitude code (10^(-0.4 (M - 5 - magReference)) x exposure).
+struct TreeUniforms {
+    sc_float4x4 viewProj;     // camera-relative
+    float fluxCutoff;         // a point is a star if its flux reaches this, else glow
+    float pointSize;          // pixels: a star's point
+    float glowEnergy;         // a glow pixel's light per unit flux (pi pointSize^2 / 24, per HDR pixel)
+    float pixelAngle;         // radians per pixel of the target
+    float viewportWidth, viewportHeight;  // of the target
+    float _pad0;
+    unsigned int gridSize;    // cells per axis of a light grid
 };
 
 enum TextBufferIndex { kTextBufVertices = 0, kTextBufUniforms = 1 };
@@ -99,7 +153,11 @@ struct SkyUniforms {
     float viewportWidth, viewportHeight;  // pixels
     // The photographic look (1, 1 for the eye's): brightness times gain, and contrast as a power
     // of brightness about contrastRef (texel units), so dark lanes deepen and star clouds stand out.
-    float gain, contrast, contrastRef, _pad0;
+    float gain, contrast, contrastRef;
+    float starlight;         // 1: the faint stars' light; 0: hydrogen only (the star tree draws the stars)
+    float glowToTexel;       // the star tree's glow (textures 1, 2) -> dome texel units; 0: none
+    float glowLevel;         // the mip level its faint points' glow (texture 2) is read at: their smoothing
+    float _pad2, _pad3;
 };
 
 // A nebula's image card (Nebula.metal).

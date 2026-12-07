@@ -28,6 +28,7 @@
 #include "data/StarCatalog.h"
 #include "data/Nebulae.h"
 #include "data/SkyDome.h"
+#include "data/StarTree.h"
 #include "data/SkyLabels.h"
 #include "data/StarExtras.h"
 #include "data/StarInfo.h"
@@ -382,6 +383,7 @@ int run(const Options& opt) {
                                               .format = outputFormat,
                                               .vsync = opt.vsync});
 
+    data::StarTree starTree;  // outlives the renderer, which streams from it
     StarRenderer renderer(*device, outputFormat);
     // SC_EMISSION=strength scales the dome's hydrogen glow, for tuning.
     if (const char* e = std::getenv("SC_EMISSION")) renderer.settings.emissionStrength = std::strtof(e, nullptr);
@@ -450,6 +452,18 @@ int run(const Options& opt) {
         renderer.setSkyDome(dome);
         std::printf("sky dome: %ux%u (stars fainter than G = %.1f)\n", dome.width, dome.height, double(dome.magMin));
     }
+    // Gaia DR4's fainter stars, streamed (sc-pipeline star-tree). Experimental: SC_TREE=1 turns them
+    // on (they then replace the dome's starlight); SC_TREE_BUDGET=points per frame.
+    if (const char* e = std::getenv("SC_TREE"); e && std::atoi(e) != 0 && starTree.load(buildDir + "star_tree/")) {
+        renderer.setStarTree(starTree);
+        if (const char* f = std::getenv("SC_TREE_STAR_FLUX")) renderer.settings.treeStarFlux = std::strtof(f, nullptr);
+        // SC_TREE_GLOW="from,to": the distances from the Sun over which its glow replaces the dome.
+        if (const char* g = std::getenv("SC_TREE_GLOW")) std::sscanf(g, "%f,%f", &renderer.settings.treeGlowFrom, &renderer.settings.treeGlowTo);
+        if (const char* a = std::getenv("SC_TREE_CELL_DEG")) renderer.starTree()->maxCellAngle = std::strtod(a, nullptr) * 3.14159265358979 / 180.0;
+        if (const char* b = std::getenv("SC_TREE_BUDGET")) renderer.starTree()->pointBudget = uint32_t(std::strtod(b, nullptr));
+        if (const char* g = std::getenv("SC_TREE_GLOW_POINTS")) renderer.starTree()->glowPointBudget = uint64_t(std::strtod(g, nullptr));
+        std::printf("star tree: %llu stars in %zu nodes\n", (unsigned long long)starTree.pointCount(), starTree.nodes.size());
+    }
 
     std::vector<data::StarLabel> labels;
     std::string labelsPath = opt.dataPath.substr(0, opt.dataPath.find_last_of('/') + 1) + "labels.tsv";
@@ -516,7 +530,9 @@ int run(const Options& opt) {
         camera.goal.pitch = -opt.lookB * kPi / 180.0;
     }
     camera.snap();
-    bool autoGainOn = true;
+    // The auto-gain lifts the sparse catalogue stars seen from afar. With the star tree the sky is
+    // full of real stars at every distance, so it starts off (X still turns it on).
+    bool autoGainOn = !renderer.hasStarTree();
     ResolvedStars resolved;
     // Magnetically active stars (heavily spotted on close approach): SIMBAD's flare-star, BY Dra,
     // RS CVn and T Tauri types, or a K/M dwarf with emission lines ("e", e.g. Proxima's M5.5Ve).
@@ -800,6 +816,12 @@ int run(const Options& opt) {
                                     window->refreshInterval(), opt.vsync);
         static const bool frameLog = std::getenv("SC_FRAME_LOG") != nullptr;
         if (frameLog) std::fprintf(stderr, "frame %d raw_ms %.3f dt_ms %.3f flying %d dist %.4g phase %d t %.3f gain %.3f gpu_ms %.3f\n", frame, rawDt * 1000, dt * 1000, camera.flying(), camera.current.distance, camera.flightPhase(), camera.flightClock(), autoGain(camera.exposureDistance(), true), device->lastGpuMilliseconds());
+        if (frameLog && renderer.starTree()) {
+            const auto& t = renderer.starTree()->stats();
+            std::fprintf(stderr, "tree %d opened %u points %llu stars %llu glow %llu blobs %u grids %u cells %llu waiting %u\n", frame,
+                         t.opened, (unsigned long long)t.points, (unsigned long long)t.starPoints, (unsigned long long)t.glowPoints,
+                         t.splats, t.grids, (unsigned long long)t.cells, t.waiting);
+        }
 
         // ---- input -------------------------------------------------------------------
         // Scripted runs (--frames) ignore real input, so a stray scroll or click can't disturb them.
@@ -1026,6 +1048,7 @@ int run(const Options& opt) {
         if (w != swapchain->width() || h != swapchain->height()) swapchain->resize(w, h);
 
         View view = camera.makeView(w, h, window->contentScale());
+        if (frame == 0) renderer.warmUpStarTree(view);  // the first frame shows the stars, not their blobs
         float gain = autoGain(camera.exposureDistance(), autoGainOn);
         resolved.update(view, catalog, renderer.settings.saturation,
                         StarLightModel{renderer.settings.magReference + gain, renderer.settings.exposure,
@@ -1059,7 +1082,17 @@ int run(const Options& opt) {
             hud.exposure = renderer.settings.exposure;
             hud.exposureBoost = renderer.settings.exposureBoost;
             hud.saturation = renderer.settings.saturation;
-            hud.starCount = renderer.starCount();
+            {
+                // The catalogue, Gaia's G < 12 layer and the star tree's stars (none counted twice:
+                // each holds the stars the ones before it lack).
+                uint64_t shown = renderer.starCount() + (renderer.settings.fieldStars ? renderer.fieldStarCount() : 0);
+                hud.starsDrawn = 0;
+                if (renderer.hasStarTree() && renderer.settings.starTree) {
+                    hud.starsDrawn = shown + renderer.starTree()->stats().points;
+                    shown += starTree.pointCount();
+                }
+                hud.starCount = shown;
+            }
             hud.zoomDistancePc = camera.current.distance;
             hud.target = camera.current.target;
             hud.speedPcPerSec = camera.speed();

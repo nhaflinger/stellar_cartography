@@ -117,6 +117,11 @@ public:
         [enc endEncoding];
         enc = nil;
     }
+    void generateMipmaps(Texture* t) override {
+        id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+        [blit generateMipmapsForTexture:static_cast<MetalTexture*>(t)->texture];
+        [blit endEncoding];
+    }
     void setViewport(float x, float y, float w, float h) override {
         [enc setViewport:(MTLViewport){x, y, w, h, 0.0, 1.0}];
     }
