@@ -71,6 +71,8 @@ class Nebula:
     dist_pc: float = 0.0      # else a fixed distance...
     dist_ref: str = ""        # ...and its source
     description: str = ""     # a few sentences about the object, shown in the engine's panel
+    max_boost: float = 0.0    # the most the view held on it may be stretched (0: no limit of its own);
+                              # for a faint card beside much brighter glow, which would burn out
 
 
 @dataclass(frozen=True)
@@ -245,7 +247,7 @@ NEBULAE = [
                        "Cygnus X complex, one of the richest star-forming regions in the Galaxy, crossed by dark "
                        "lanes of dust."),
     Nebula("cygloop", "Cygnus Loop", "NAME Cygnus Loop", "Veil Nebula,NGC 6960,NGC 6992,NGC 6995",
-           image="dss", card_deg=4.0, size_px=4096, kind="supernova remnant",
+           image="dss", card_deg=4.0, size_px=4096, kind="supernova remnant", max_boost=30.0,
            dist_pc=725.0, dist_ref="Fesen et al. 2021 (arXiv:2109.05368), Gaia EDR3",
            description="The expanding shell of a star that exploded some 10,000 to 20,000 years ago, now about 40 "
                        "parsecs across. Where its shock wave hits the surrounding gas it glows in thin, twisted "
@@ -965,7 +967,7 @@ def _row(spec, s, place: dict, dist: float, ref: str, kind: str, vmag: float, pe
             "peak": float(f"{peak:.5g}") if peak else None, "texture": tex, "galaxy": int(galaxy),
             "credit": place.get("credit", ""), "licence": place.get("licence", ""), "source_url": place.get("source_url", ""),
             "description": spec.description, "stars_masked": stars, "astrometry_stars": fit.get("matched", 0),
-            "astrometry_rms_px": fit.get("rms_px")}
+            "astrometry_rms_px": fit.get("rms_px"), "max_boost": getattr(spec, "max_boost", 0.0) or None}
 
 
 def build(build_dir: Path, refetch: bool) -> tuple[pd.DataFrame, dict]:

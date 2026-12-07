@@ -335,6 +335,7 @@ Every named nebula and galaxy in the sky as an image card (34 of them): one pict
 | `vmag` | the integrated V magnitude of the card's light, which sets its brightness (a Magellanic Cloud's measured from the sky dome, Andromeda's and Triangulum's catalogued, a nested photograph's from the card it lies in, a photograph with neither (the Rosette) from the dome's hydrogen glow, as drawn, under its window; empty for survey cards, fitted to the dome, below) |
 | `peak` | the surface brightness of a texel of 255, in the sky dome's units: 10^(−0.4 (S − 20)), S in V mag/arcsec² |
 | `expose_peak` | survey cards only: the brighter of `peak` and the dome's brightest hydrogen glow as drawn under the card's window (in a channel, as `peak`); the engine exposes a view held on the card for it (empty: `peak`) |
+| `max_boost` | the most the engine stretches a view held on the card (empty: its own limit, 1000); set for the Cygnus Loop (30), a faint card beside the much brighter glow of Cygnus X, which would burn out |
 | `texture` | file in `textures/` (empty: a dark cloud) |
 | `description` | a few sentences about the object, for the engine's panel |
 | `credit`, `licence`, `source_url` | the image's credit line (to be shown with it), its licence and its page |
