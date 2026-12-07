@@ -84,6 +84,37 @@ def get(url: str, params: dict[str, str] | None = None, timeout: float = 900, al
     return _with_retries(lambda: _read(req, timeout, allow_html), full[:100], attempts)
 
 
+def tap_async(sync_url: str, params: dict[str, str], wait: float = 3600) -> bytes:
+    """Run a TAP query as an async job (no request time limit: the job queues and runs) and
+    return its result. sync_url is the service's .../sync endpoint."""
+    base = sync_url.rsplit("/", 1)[0] + "/async"
+    data = urllib.parse.urlencode({**params, "PHASE": "RUN"}).encode()
+    req = urllib.request.Request(base, data=data, headers={"User-Agent": USER_AGENT})
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+
+    opener = urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=_SSL_CONTEXT))
+    try:
+        with opener.open(req, timeout=300) as r:
+            job = r.headers.get("Location") or r.geturl()
+    except urllib.error.HTTPError as e:
+        if e.code not in (301, 302, 303):
+            raise ServiceError(f"{base}: {e}") from e
+        job = e.headers["Location"]
+    t0 = time.time()
+    while True:
+        phase = get(job + "/phase", timeout=120).decode().strip()
+        if phase == "COMPLETED":
+            return get(job + "/results/result", timeout=900)
+        if phase in ("ERROR", "ABORTED"):
+            raise ServiceError(f"{job}: {phase}: {get(job + '/error', timeout=120)[:400]!r}")
+        if time.time() - t0 > wait:
+            raise ServiceError(f"{job}: still {phase} after {wait:.0f} s")
+        time.sleep(5.0)
+
+
 def post_multipart(url: str, fields: dict[str, str], files: dict[str, tuple[str, bytes, str]],
                    timeout: float = 900) -> bytes:
     boundary = uuid.uuid4().hex

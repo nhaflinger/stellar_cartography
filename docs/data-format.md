@@ -18,7 +18,6 @@ The pipeline writes one directory per build, e.g. `data/build/hyg41/`:
 | `gaia_stars.scst` | *Enrichment:* Gaia DR3's stars to G = 12 that the catalogue lacks, as points (the `stars.scst` record format) |
 | `sky_dome.scsk` | *Enrichment:* the sky dome: the glow of the stars fainter than every star drawn as a point (Gaia DR3) and of hydrogen (H-alpha), a Galactic map |
 | `star_tree/` | *Star tree:* Gaia DR4's stars fainter than G = 12 (about two billion) as a brightest-first octree for the engine to stream (`sc-pipeline star-tree`; the engine streams it when run with `SC_TREE=1`, still experimental) |
-| `sky_labels.tsv` | *Enrichment:* names of the sky's features that are not stars (galaxies, large nebulae, remnants, dark clouds), with their direction and size |
 | `textures/` | *Enrichment:* global image maps of Solar System bodies, and the exoplanet style maps |
 | `shapes/` | *Enrichment:* shape models (meshes) of irregular Solar System bodies |
 | `stars.parquet` | Full canonical table, including stars with no distance (tooling only) |
@@ -96,7 +95,7 @@ Written by `sc-pipeline enrich` into an existing build. All of them are optional
 - UTF-8, tab-separated, one header row. An empty field means null.
 - `index` is the record index in `stars.scst`, so the files join to every other per-record file (`solar_system.tsv` has no `index`: see below).
 - Unlike `stars.info.tsv`, the rows are **sparse**: only matched stars appear. A star can have several rows in `planets.tsv` and `doubles.tsv`. Rows are sorted by `index`.
-- Raw downloads are cached in `data/raw/{simbad,planets,wds,solar,nebulae,gaia_stars,gaia_sky,halpha,sky_labels}/`. `--refetch` downloads them again.
+- Raw downloads are cached in `data/raw/{simbad,planets,wds,solar,nebulae,gaia_stars,gaia_sky,halpha}/`. `--refetch` downloads them again.
 - Sources and their required credit lines are listed under `enrichment.attribution` in `manifest.json`.
 - The engine (`engine/src/data/StarExtras.cpp`) finds columns by header name and ignores unknown ones, so new columns can be added without breaking it. Rows whose `index` is out of range are skipped; in `planets.tsv` they are kept with no host.
 
@@ -320,22 +319,23 @@ The planets' and the Moon's maps are Solar System Scope's 2k maps. The moons', d
 
 ### `nebulae.tsv` and `textures/neb_*.png`
 
-Nearby nebulae, and the Magellanic Clouds, as image cards: one picture per object, placed at its distance and real size, facing the Sun. It is exact from near Earth and fades as the view swings away from Earth's line of sight; the engine travels to a nebula along that line and holds the view on it. The Clouds are beyond the camera's reach, so the engine points the scope at them instead. One row per object; no `index` column, since these are not stars.
+Every named nebula and galaxy in the sky as an image card (34 of them): one picture per object, placed at its distance and real size, facing the Sun. It is exact from near Earth and fades as the view swings away from Earth's line of sight; the engine travels to a nebula along that line and holds the view on it. Objects in other galaxies (the Magellanic Clouds, the Tarantula Nebula, M31, M33) are beyond the camera's reach, so the engine points the scope at them instead. The two dark clouds (the Coalsack, the Pipe Nebula) have no image: a card adds light and cannot show darkness, and the stars behind them are already missing from the sky. Their rows give a name, a place, an extent and a description, and `texture` is empty. One row per object; no `index` column, since these are not stars.
 
 | Column | Meaning |
 |---|---|
 | `id` | short id (`m42`, `ngc7293`, ...) |
 | `name`, `aliases` | display name; other names, comma-separated |
 | `kind` | e.g. `emission nebula (H II region)`, `planetary nebula`, `supernova remnant`, `galaxy (satellite of the Milky Way)` |
-| `galaxy` | `1` for a galaxy (the Magellanic Clouds; built as below), else `0` |
+| `galaxy` | `1` for an object in another galaxy (out of the camera's reach), else `0` |
 | `simbad_id` | SIMBAD's main identifier |
 | `ra_deg`, `dec_deg` | ICRS centre of the image (refitted to Gaia, below) |
 | `dist_pc`, `dist_ref` | distance, and where it comes from: a Gaia parallax via SIMBAD (of the central star, or of the ionising cluster for H II regions), or a published distance (the Clouds: eclipsing binaries) |
 | `width_arcmin`, `height_arcmin` | the image's angular size: its gnomonic half-width is tan(width / 2) |
 | `north_deg` | celestial north, degrees clockwise of the image's vertical (east is then 90° counter-clockwise of north, as on the sky) |
-| `vmag` | the integrated V magnitude of the card's light, which sets the brightness (a galaxy's is measured from the sky dome, below) |
+| `vmag` | the integrated V magnitude of the card's light, which sets its brightness (a Magellanic Cloud's measured from the sky dome, Andromeda's and Triangulum's catalogued, a nested photograph's from the card it lies in, a photograph with neither (the Rosette) from the dome's hydrogen glow, as drawn, under its window; empty for survey cards, fitted to the dome, below) |
 | `peak` | the surface brightness of a texel of 255, in the sky dome's units: 10^(−0.4 (S − 20)), S in V mag/arcsec² |
-| `texture` | file in `textures/` |
+| `expose_peak` | survey cards only: the brighter of `peak` and the dome's brightest hydrogen glow as drawn under the card's window (in a channel, as `peak`); the engine exposes a view held on the card for it (empty: `peak`) |
+| `texture` | file in `textures/` (empty: a dark cloud) |
 | `description` | a few sentences about the object, for the engine's panel |
 | `credit`, `licence`, `source_url` | the image's credit line (to be shown with it), its licence and its page |
 | `stars_masked`, `astrometry_stars`, `astrometry_rms_px` | build diagnostics: foreground stars removed, Gaia stars the astrometry was fitted to, the fit's residual |
@@ -356,9 +356,18 @@ A galaxy is made of stars, so the Magellanic Clouds are built differently:
 1. **Image:** a DSS2 colour mosaic from hips2fits, cut in 2048-pixel tiles on one gnomonic grid, north up. The astrometry is exact, so there is no fit. The Large Cloud's card is 14° and 8192 pixels square, the Small Cloud's 7° and 4096 pixels: both about 6″ per pixel. The DSS plates' edges show as faint steps in places.
 2. **Stars out:** only the stars the engine draws as points: the catalogue's, and Gaia's to the sky dome's cut (G 12). Their radius is 2.5 times a nebula's and grows faster with brightness (10^0.25 per magnitude), for the photographic plates' wide halos. Every fainter star stays, as the galaxy's own light.
 3. **Background out and edges:** as a nebula's.
-4. **Brightness:** the light the sky dome holds for the galaxy: its glow above the Milky Way's level around it (the median over the ring from 1 to 1.25 of the window's radius), under the card's window. The card's total light is set to that (`vmag`).
+4. **Brightness:** the light the sky dome holds for the galaxy: its glow above the Milky Way's level around it (the median over the ring from 1 to 1.25 of the window's radius), under the card's window. The card's total light is set to that (`vmag`). Gaia does not resolve Andromeda's and Triangulum's stars, so the dome holds little of their light; theirs is their total V from RC3 (de Vaucouleurs et al. 1991): 3.44 and 5.72.
 
-The sky stage then lowers the dome's starlight under each galaxy card to that surrounding level, with the same window, so the galaxy's light is drawn once, by its card, and its total brightness is unchanged.
+The sky stage then lowers the dome's starlight under each galaxy card to that surrounding level, with the same window, so the galaxy's light is drawn once, by its card, and its total brightness is unchanged. Andromeda (4.5°) and Triangulum (1.6°) are built the same way.
+
+Nebulae too large for an observatory photograph are survey mosaics, built like the galaxies' (one gnomonic grid, tiles from hips2fits):
+
+1. **Image:** DSS2 colour for most (the North America, Pelican, Heart, Soul, California, Gamma Cygni and Flame nebulae, the Cygnus Loop, the Rho Ophiuchi clouds). The three largest (Barnard's Loop, the Vela supernova remnant, the Gum Nebula, 10–42°) come from SHASSA's continuum-subtracted hydrogen-alpha (0.8′ resolution, as FITS) and take the hydrogen glow's colour.
+2. **Stars out:** DSS: the stars the engine draws as points, with photographic halos as for a galaxy, and every small point standing out of a median filter (so the Milky Way's faint stars are not drawn twice). SHASSA: the residuals of its star subtraction, both bright and dark, the bleed trails of the brightest stars (V < 4.5) along the image's rows, and saturated pixels (above 5 times the 99.5th percentile: bright stars, the Orion Nebula's core).
+3. **Smooth floor out:** the plate's sky fog and smooth glow, the 10th percentile in each of 16 × 16 blocks, joined by a bicubic resize, is subtracted, so the card holds the nebula's structure.
+4. **Brightness:** a scale fitted (beside a free zero level, which is not drawn) to the dome's hydrogen glow as the engine draws it (10 times its physical brightness) at the dome's resolution, inside the card's window and outside any smaller card on it. The sky stage then takes the card's own light, averaged over each dome texel, out of the dome's hydrogen glow, rather than clearing the glow under the card as for a photograph: the dome keeps the smooth glow and the card adds the fine structure.
+
+Cards overlap: the Pelican lies on the North America Nebula's card, the Horsehead on the Flame's, the Orion Nebula on Barnard's Loop's, the Vela remnant and the Carina Nebula on the Gum Nebula's, the Tarantula on the Large Magellanic Cloud's. The cards are built largest first. A smaller card's window is then cut out of every larger card it lies on, so each part of the sky's light is drawn once, by the sharpest card holding it. A photograph without a catalogued magnitude takes its brightness from the card it lies in, before the cut (the Tarantula, the Horsehead), or, lying in none, from the dome's hydrogen glow as drawn under its window (the Rosette).
 
 ### `gaia_stars.scst`
 
@@ -370,21 +379,6 @@ Gaia DR3's stars brighter than G = 12 that the catalogue lacks (about 3 million)
 - **Colour:** a blackbody at the Teff from BP − RP (Mucciarelli & Bellazzini 2020), reddened as seen.
 
 The query runs in 48 pieces (source_id ranges, one per HEALPix level-1 pixel) and joins `external.gaiaedr3_distance`. It is cached in `data/raw/gaia_stars/`.
-
-### `sky_labels.tsv`
-
-Names for the sky's large features that are not stars, placed on the sky dome: M31 and M33, the large emission nebulae (Carina, North America, Rosette, Barnard's Loop, the Gum Nebula, ...), two supernova remnants and four dark clouds. A curated list of 24 in the pipeline (`enrich/sky_labels.py`); positions from SIMBAD. The Magellanic Clouds are image cards (`nebulae.tsv`), named there.
-
-| Column | Meaning |
-|---|---|
-| `name` | Name shown |
-| `kind` | `galaxy`, `nebula` (emission), `remnant` (supernova) or `dark` (dust cloud) |
-| `ra_deg`, `dec_deg` | ICRS position of its centre (SIMBAD), degrees |
-| `size_deg` | Apparent extent (major axis), degrees |
-| `always` | `1`: named at any size (the galaxies); `0`: named once it is about 25 points across on screen |
-| `simbad_id` | SIMBAD's main identifier |
-
-The engine draws a name at the feature's direction on the dome's sphere, so it stays on its glow, and moves it within the feature or leaves it out rather than cover a star's, body's or nebula's name. SIMBAD's answer is cached in `data/raw/sky_labels/`.
 
 ### `sky_dome.scsk` (version 2, little-endian)
 

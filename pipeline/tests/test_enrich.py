@@ -603,18 +603,6 @@ def test_gaia_records_sorted_and_v_from_g():
     assert abs(rec["abs_mag"][0] - (5.0 + 0.02704)) < 1e-5
 
 
-def test_sky_labels_build(monkeypatch, tmp_path):
-    from sc_pipeline.enrich import sky_labels
-    sim = pd.DataFrame({"ident": ["M  31", "NAME Carina Nebula"], "main_id": ["M  31", "NAME Carina Nebula"],
-                        "otype": ["G", "HII"], "ra": [10.6847, 161.265], "dec": [41.2687, -59.867]}).set_index("ident")
-    monkeypatch.setattr(sky_labels, "fetch", lambda refetch: sim)
-    out, stats = sky_labels.build(tmp_path, False)
-    assert list(out["name"]) == ["Andromeda Galaxy", "Carina Nebula"]
-    assert out.iloc[0]["always"] == 1 and out.iloc[0]["kind"] == "galaxy" and out.iloc[1]["always"] == 0
-    assert "Triangulum Galaxy" in stats["missing_in_simbad"]
-    assert len(stats["missing_in_simbad"]) == len(sky_labels.FEATURES) - 2
-
-
 def test_galaxy_card_replaces_its_dome_light():
     from sc_pipeline.enrich import sky
     bins = 5
@@ -632,7 +620,7 @@ def test_galaxy_card_replaces_its_dome_light():
     expect = float((bump * omega[:, None]).sum()) * 10 ** (-0.4 * sky.MAG_ZERO)
     assert abs(sky.galaxy_excess(img, place, bins) / expect - 1) < 1e-3
     nebs = pd.DataFrame([{"ra_deg": 80.9, "dec_deg": -69.8, "width_arcmin": 840.0, "height_arcmin": 840.0,
-                          "north_deg": 0.0, "galaxy": 1}])
+                          "north_deg": 0.0, "galaxy": 1, "texture": "neb_lmc.png"}])
     assert sky.flatten_galaxies(img, nebs) == 1
     assert np.allclose(img[np.ix_(rows, cols)][..., :3], 0.1, atol=1e-5)
 
@@ -702,3 +690,32 @@ def test_dr4_distances_follow_the_rules():
     assert abs(d[0] - 100.0) < 1e-6 and d[1] == 2500.0
     assert 600 < d[2] < 1700          # parallax 1.0 +- 0.3 picks prior samples near 1 kpc
     assert 40_000 < d[3] < 60_000     # in the LMC
+
+
+def test_nebula_pixel_to_sky_inverts():
+    from sc_pipeline.enrich import nebulae
+    place = {"ra": 83.8, "dec": -5.4, "width_arcmin": 600.0, "height_arcmin": 400.0, "north_deg": 23.0}
+    ra, dec = [83.1, 84.5, 83.8], [-6.9, -4.2, -5.4]
+    x, y = nebulae.sky_to_pixel(ra, dec, place, 1500, 1000)
+    r2, d2 = nebulae.pixel_to_sky(x, y, place, 1500, 1000)
+    assert abs(r2 - ra).max() < 1e-7 and abs(d2 - dec).max() < 1e-7
+
+
+def test_nebula_window_on_itself_and_far():
+    from sc_pipeline.enrich import nebulae
+    place = {"ra": 10.0, "dec": 40.0, "width_arcmin": 120.0, "height_arcmin": 120.0, "north_deg": 0.0}
+    w = nebulae.window_on(place, place, 200, 200)
+    assert w[100, 100] > 0.99 and w[0, 0] < 0.01
+    far = dict(place, ra=100.0)
+    assert not nebulae.overlaps(place, far) and nebulae.window_on(far, place, 64, 64).max() == 0.0
+
+
+def test_read_fits_image():
+    import struct
+    from sc_pipeline.enrich import nebulae
+    cards = ["SIMPLE  =                    T", "BITPIX  =                  -32", "NAXIS   =                    2",
+             "NAXIS1  =                    3", "NAXIS2  =                    2", "BZERO   =                  1.0", "END"]
+    head = "".join(c.ljust(80) for c in cards).ljust(2880).encode()
+    data = struct.pack(">6f", 0, 1, 2, 3, 4, float("nan")).ljust(2880, b"\0")
+    a = nebulae.read_fits_image(head + data)
+    assert a.shape == (2, 3) and a[0, 1] == 2.0 and a[1, 0] == 4.0 and np.isnan(a[1, 2])

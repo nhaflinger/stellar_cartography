@@ -20,6 +20,8 @@ struct Nebula {
     double raDeg = 0, decDeg = 0, distPc = 0;
     double widthArcmin = 0, heightArcmin = 0, northDeg = 0;
     float vmag = 0;
+    float exposePeak = 0;         // what the view held on it is exposed for: peak, or for a survey
+                                  // card the dome's brightest glow under it, if brighter
     float peak = 0;               // a texel of 255 (sRGB), in the dome's units (10^(-0.4 (S - 20)))
     // In parsecs, Galactic: the card's centre, and half its width and height along the image's
     // right and up (as seen from the Sun); normal: the unit direction from the Sun.

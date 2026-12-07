@@ -29,7 +29,6 @@
 #include "data/Nebulae.h"
 #include "data/SkyDome.h"
 #include "data/StarTree.h"
-#include "data/SkyLabels.h"
 #include "data/StarExtras.h"
 #include "data/StarInfo.h"
 #include "platform/Platform.h"
@@ -259,42 +258,6 @@ Options parseArgs(int argc, char** argv) {
     return o;
 }
 
-// Names of the sky's features that are not stars (galaxies, large nebulae, remnants, dark clouds),
-// at their direction on the sky dome's sphere (as the renderer places it, so a name stays on its
-// glow): a feature is named once it spans kMinPx on screen, a galaxy always. The name moves within
-// the feature to keep clear of names already drawn (taken), else is left out, and adds its own.
-void drawSkyLabels(TextRenderer& text, const View& view, const data::SkyLabels& features, float skyRadiusPc,
-                   std::vector<ScreenRect>& taken) {
-    const Rgba8 kGalaxy{232, 214, 170, 235}, kOther{196, 186, 222, 215};
-    const float kMinPx = 25.0f * view.pixelScale;
-    const double radius = std::max(double(skyRadiusPc), 3.0 * length(view.eye));
-    const double pxPerRad = 0.5 * view.height / std::tan(0.5 * view.fovY);
-    for (const data::SkyFeature& f : features.all()) {
-        const float sizePx = float(f.sizeDeg * kPi / 180.0 * pxPerRad);
-        if (!f.always && sizePx < kMinPx) continue;
-        // On the dome's sphere around the Sun, seen from the eye.
-        const ScreenPoint c = projectToScreen(view, f.direction * radius, 1.0f);
-        if (!c.visible) continue;
-        // At the centre if that is free, else a line lower or higher, within the feature's extent
-        // (two lines at least, so a small galaxy behind a planet's name still gets its own).
-        const float w = text.measure(f.name), x = c.x - 0.5f * w;
-        const float line = text.font().ascent + text.font().descent;
-        const float reach = std::max(0.4f * sizePx, 2.0f * line);
-        for (float step = 0.0f; step <= reach; step += line) {
-            bool placed = false;
-            for (float y : {c.y + step, c.y - step}) {
-                const ScreenRect r{x, y - text.font().ascent, x + w, y + text.font().descent};
-                if (std::any_of(taken.begin(), taken.end(), [&](const ScreenRect& b) { return b.overlaps(r); })) continue;
-                text.addText(f.name, x, y, f.kind == "galaxy" ? kGalaxy : kOther);
-                taken.push_back(r);
-                placed = true;
-                break;
-            }
-            if (placed) break;
-        }
-    }
-}
-
 OrbitCamera::State presetView(char which) {
     OrbitCamera::State s;
     switch (which) {
@@ -427,8 +390,6 @@ int run(const Options& opt) {
         }
     }
     renderer.setCatalog(catalog, bodies.empty() ? UINT32_MAX : bodies.first());
-    data::SkyLabels skyLabels;
-    if (skyLabels.load(buildDir)) std::printf("sky features: %zu\n", skyLabels.all().size());
     data::Nebulae nebulae;  // outlives the renderer's use of it
     if (nebulae.load(buildDir)) {
         renderer.setNebulae(nebulae, buildDir);
@@ -533,6 +494,7 @@ int run(const Options& opt) {
     // The auto-gain lifts the sparse catalogue stars seen from afar. With the star tree the sky is
     // full of real stars at every distance, so it starts off (X still turns it on).
     bool autoGainOn = !renderer.hasStarTree();
+    float autoGainWeight = 1.0f;  // eases to 0 while the view is held on a nebula
     ResolvedStars resolved;
     // Magnetically active stars (heavily spotted on close approach): SIMBAD's flare-star, BY Dra,
     // RS CVn and T Tauri types, or a K/M dwarf with emission lines ("e", e.g. Proxima's M5.5Ve).
@@ -567,7 +529,7 @@ int run(const Options& opt) {
         selected = findStar(starInfo, opt.select);
         if (selected == kNoStar) selectedNebula = findNebula(nebulae, opt.select);
         if (selected == kNoStar && selectedNebula < 0) std::fprintf(stderr, "no star or nebula called '%s'\n", opt.select.c_str());
-        else if (opt.gotoSelected) {
+        else if (opt.gotoSelected && selected != kNoStar) {  // a nebula: use C (--keys C@N)
             camera.goal.target = starPos(selected);
             camera.goal.distance = opt.zoom > 0 ? opt.zoom : approachDistance(catalog, selected);
             camera.snap();
@@ -1025,14 +987,19 @@ int run(const Options& opt) {
         // near white (everything else brightens alike). Eases in log, back to 1 once released.
         {
             float goal = 1.0f;
+            bool onNebula = false;
             if (camera.held() && renderer.settings.nebulae)
                 for (const data::Nebula& n : nebulae.all())
                     if (length(n.center - camera.current.target) < 1e-9) {
+                        onNebula = true;
                         const float peak = renderer.nebulaPeakLight(n) * renderer.settings.displayExposure;
                         if (peak > 0) goal = std::clamp(kNebulaWhite / peak, 1.0f, 1000.0f);
                     }
+            const float ease = float(1.0 - std::exp(-2.0 * dt));
             float& b = renderer.settings.exposureBoost;
-            b = std::exp(std::lerp(std::log(b), std::log(goal), float(1.0 - std::exp(-2.0 * dt))));
+            b = std::exp(std::lerp(std::log(b), std::log(goal), ease));
+            // Auto-gain rests while held on a nebula: the nebula's exposure stands in for it.
+            autoGainWeight = std::lerp(autoGainWeight, onNebula ? 0.0f : 1.0f, ease);
         }
         // Place the Solar System on the date; the camera rides along with the body it went to.
         if (!bodies.empty()) {
@@ -1049,7 +1016,7 @@ int run(const Options& opt) {
 
         View view = camera.makeView(w, h, window->contentScale());
         if (frame == 0) renderer.warmUpStarTree(view);  // the first frame shows the stars, not their blobs
-        float gain = autoGain(camera.exposureDistance(), autoGainOn);
+        float gain = autoGain(camera.exposureDistance(), autoGainOn) * autoGainWeight;
         resolved.update(view, catalog, renderer.settings.saturation,
                         StarLightModel{renderer.settings.magReference + gain, renderer.settings.exposure,
                                        renderer.settings.pointSizeMin * view.pixelScale},
@@ -1184,13 +1151,6 @@ int run(const Options& opt) {
             nebulaNames.clear();
             if (labelLayer.mode != LabelMode::Off && renderer.settings.nebulae)
                 nebulaNames = drawNebulaLabels(text, view, nebulae, labelLayer.blocked);
-            if (labelLayer.mode != LabelMode::Off) {
-                // Sky features yield to everything already named: stars, bodies, nebulae, panels.
-                std::vector<ScreenRect> taken = labelLayer.blocked;
-                taken.insert(taken.end(), labelLayer.drawnRects().begin(), labelLayer.drawnRects().end());
-                for (const auto& [r, k] : nebulaNames) taken.push_back(r);
-                drawSkyLabels(text, view, skyLabels, renderer.settings.skyRadiusPc, taken);
-            }
             lines.begin(view);
             // Grid scale (picks which distance rings show, and how far out drop lines reach): the
             // zoom distance, or the distance from the Sun (where the rings are centred) if larger,
