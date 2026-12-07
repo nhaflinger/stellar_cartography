@@ -666,11 +666,24 @@ def test_star_tree_keeps_every_star_and_its_light(tmp_path, monkeypatch):
     # Brightest first: every node's own stars are at least as bright as anything below it.
     inner = nodes[(nodes["child"] >= 0).any(axis=1)]
     assert (inner["m_faint"] <= inner["m_bright_below"] + 1e-6).all()
+    # Within a node, brightest first.
+    for nd in nodes:
+        assert (np.diff(pts[nd["first"]:nd["first"] + nd["count"]]["m"].astype(int)) >= 0).all()
     # Points decode back inside their node's cube.
     for nd in nodes[:20]:
         p = pts[nd["first"]:nd["first"] + nd["count"]]
         x = nd["center"][0] - nd["half"] + (p["x"] + 0.5) / 65536 * 2 * nd["half"]
         assert (np.abs(x - nd["center"][0]) <= nd["half"]).all()
+    # Light grids: each node's cells hold its whole subtree's light (fractions summing to 1).
+    t.build_grids(tmp_path / "build" / "star_tree")
+    raw = (tmp_path / "build" / "star_tree" / "light.bin").read_bytes()
+    count = np.frombuffer(raw, "<u4", 1, 8)[0]
+    index = np.frombuffer(raw, np.dtype([("first", "<u4"), ("count", "<u4")]), count, t.LIGHT_HEADER)
+    cells = np.frombuffer(raw, t.LIGHT_CELL, offset=t.LIGHT_HEADER + index.nbytes)
+    for i in range(len(nodes)):
+        c = cells[index["first"][i]:index["first"][i] + index["count"][i]]
+        assert abs(c["lum"].astype(np.float64).sum() - 1) < 0.02
+        assert (c["cell"] < t.GRID ** 3).all()
 
 
 def test_dr4_distances_follow_the_rules():

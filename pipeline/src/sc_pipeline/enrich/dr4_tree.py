@@ -12,8 +12,11 @@ Build, in three passes:
   2. tree:     top-down from the root cube (Sun at the centre). A node with more sources than fit
                in memory is split on disk (two streaming passes: find its brightest, then write
                the rest to eight child files); below MEMORY_LIMIT it is built in memory;
-  3. output:   star_tree/points.bin (8 bytes a star, node by node) and star_tree/nodes.bin (the
-               nodes, with each one's own and subtree's summed light, colour and centroid).
+  3. output:   star_tree/points.bin (8 bytes a star, node by node, brightest first) and
+               star_tree/nodes.bin (the nodes, with each one's own and subtree's summed light,
+               colour and centroid);
+  4. grids:    star_tree/light.bin: each node's subtree light in 8^3 cells of its cube, so a node
+               the engine does not open can be drawn as many small blobs rather than one.
 
 Spec in docs/data-format.md.
 """
@@ -137,7 +140,8 @@ class _Writer:
         self.lut = colour_lut()
 
     def node(self, rec: np.ndarray, center: np.ndarray, half: float, depth: int) -> int:
-        """Write a node's own points; returns its index (children filled in later)."""
+        """Write a node's own points, brightest first; returns its index (children filled in later)."""
+        rec = rec[np.argsort(rec["m"], kind="stable")]
         n = np.zeros((), NODE)
         n["center"], n["half"], n["depth"], n["child"] = center, half, depth, -1
         n["first"], n["count"] = self.n_points, len(rec)
@@ -322,6 +326,87 @@ def build_tree(build_dir: Path, stage1: list[Path]) -> dict:
             "points_gb": round(w.n_points * POINT.itemsize / 1e9, 2), "minutes": round((time.time() - t0) / 60, 1)}
 
 
+# ---- pass 4: light grids --------------------------------------------------------------------
+
+GRID = 8                       # cells per axis of a node's light grid
+LIGHT_MAGIC, LIGHT_VERSION, LIGHT_HEADER = b"SCTL", 1, 64
+LIGHT_CELL = np.dtype([("cell", "<u2"), ("lum", "<f2"), ("r", "u1"), ("g", "u1"), ("b", "u1"), ("pad", "u1")])
+
+
+def build_grids(tree_dir: Path) -> dict:
+    """light.bin: for every node, its whole subtree's light in GRID^3 cells of its cube (the
+    non-empty ones), so the engine can draw a node it does not open as many small blobs, not
+    one. Children come after their parents in nodes.bin, so one pass from the last node up adds
+    each node's grid into its parent's."""
+    nodes = np.frombuffer((tree_dir / "nodes.bin").read_bytes()[HEADER:], NODE)
+    pts = np.memmap(tree_dir / "points.bin", POINT, mode="r")
+    lut = colour_lut().astype(np.float64)
+    parent = np.full(len(nodes), -1, np.int64)
+    octant = np.zeros(len(nodes), np.int64)
+    for i, nd in enumerate(nodes):
+        for k, c in enumerate(nd["child"]):
+            if c >= 0:
+                parent[c], octant[c] = i, k
+    lum_code = 10 ** (-0.4 * (M_ZERO + np.arange(256) * M_STEP))
+    pending: dict[int, np.ndarray] = {}   # node -> its subtree grid (GRID^3 x 4: L, L r, L g, L b)
+    cells_per_node = np.zeros(len(nodes), np.uint32)
+    parts = []
+    t0 = time.time()
+    h = GRID // 2
+    for i in range(len(nodes) - 1, -1, -1):
+        nd = nodes[i]
+        g = pending.pop(i, None)
+        if g is None:
+            g = np.zeros((GRID, GRID, GRID, 4))
+        p = np.asarray(pts[nd["first"]:nd["first"] + nd["count"]])
+        if len(p):
+            ix, iy, iz = (p[a].astype(np.int64) * GRID >> 16 for a in "xyz")
+            L = lum_code[p["m"]]
+            flat = (iz * GRID + iy) * GRID + ix
+            own = np.zeros((GRID ** 3, 4))
+            own[:, 0] = np.bincount(flat, L, GRID ** 3)
+            for k in range(3):
+                own[:, k + 1] = np.bincount(flat, L * lut[p["c"], k], GRID ** 3)
+            g += own.reshape(GRID, GRID, GRID, 4)
+        # Write its non-empty cells: light as a fraction of the subtree's (all_lum), colour as 8 bits.
+        flat = g.reshape(-1, 4)
+        nz = np.flatnonzero(flat[:, 0] > 0)
+        total = float(flat[:, 0].sum())   # its own sum (stored magnitudes are rounded to 0.125)
+        rec = np.zeros(len(nz), LIGHT_CELL)
+        rec["cell"] = nz
+        rec["lum"] = (flat[nz, 0] / total) if total > 0 else 0
+        rgb = flat[nz, 1:] / flat[nz, :1]
+        rgb /= np.maximum(rgb.max(axis=1, keepdims=True), 1e-12)
+        rec["r"], rec["g"], rec["b"] = (np.round(rgb * 255).astype(np.uint8)[:, k] for k in range(3))
+        parts.append((i, rec))
+        cells_per_node[i] = len(nz)
+        # Into the parent: this cube is one octant of the parent's, at half the resolution.
+        q = parent[i]
+        if q >= 0:
+            pg = pending.setdefault(int(q), np.zeros((GRID, GRID, GRID, 4)))
+            k = octant[i]
+            ox, oy, oz = (k & 1) * h, ((k >> 1) & 1) * h, ((k >> 2) & 1) * h
+            pg[oz:oz + h, oy:oy + h, ox:ox + h] += g.reshape(h, 2, h, 2, h, 2, 4).sum(axis=(1, 3, 5))
+        if i % 20000 == 0:
+            print(f"  light grids: {len(nodes) - i:,}/{len(nodes):,} nodes, {time.time() - t0:.0f} s", flush=True)
+    parts.sort(key=lambda t: t[0])
+    first = np.zeros(len(nodes), np.uint64)
+    first[1:] = np.cumsum(cells_per_node.astype(np.uint64))[:-1]
+    index = np.zeros(len(nodes), np.dtype([("first", "<u4"), ("count", "<u4")]))
+    index["first"], index["count"] = first, cells_per_node
+    header = struct.pack("<4sHHIII", LIGHT_MAGIC, LIGHT_VERSION, LIGHT_HEADER, len(nodes), GRID,
+                         int(cells_per_node.sum()))
+    out = tree_dir / "light.bin"
+    with open(out.with_suffix(".part"), "wb") as f:
+        f.write(header + b"\0" * (LIGHT_HEADER - len(header)))
+        f.write(index.tobytes())
+        for _, rec in parts:
+            f.write(rec.tobytes())
+    os.replace(out.with_suffix(".part"), out)
+    return {"light_cells": int(cells_per_node.sum()), "light_mb": round(out.stat().st_size / 1e6, 1),
+            "light_minutes": round((time.time() - t0) / 60, 1)}
+
+
 def build(build_dir: Path, refetch: bool = False, limit: int | None = None) -> dict:
     """Everything: download (resumes), records, tree. limit: only the first files (testing)."""
     files = dr4.fetch(refetch, limit)
@@ -330,6 +415,7 @@ def build(build_dir: Path, refetch: bool = False, limit: int | None = None) -> d
     stats = make_records(files, prior)
     stage1 = [_stage1_path(f) for f in files]
     stats.update(build_tree(build_dir, stage1))
+    stats.update(build_grids(build_dir / "star_tree"))
     (build_dir / "star_tree" / "build_stats.json").write_text(json.dumps(stats, indent=2))
     print(f"  star tree: {stats['stars']:,} stars in {stats['nodes']:,} nodes (depth {stats['max_depth']}), "
           f"{stats['points_gb']} GB, built in {stats['minutes']} min")
