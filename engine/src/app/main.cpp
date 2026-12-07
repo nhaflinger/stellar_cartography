@@ -1210,6 +1210,7 @@ int run(const Options& opt) {
         if (in.pressed['p'] || (lastFrame && !opt.screenshotPath.empty())) {
             std::string path = !opt.screenshotPath.empty() ? opt.screenshotPath
                                                            : "stellar_" + std::to_string(std::time(nullptr)) + ".png";
+            if (in.pressed['p']) platform::playShutterSound();  // not for scripted --screenshot runs
             saveScreenshot(*device, draw, view, outputFormat, path);
         }
         if (lastFrame) break;

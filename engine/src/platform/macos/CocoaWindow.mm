@@ -499,3 +499,21 @@ private:
 std::unique_ptr<Window> Window::create(const WindowDesc& desc) { return std::make_unique<CocoaWindow>(desc); }
 
 }  // namespace sc::platform
+
+namespace sc::platform {
+
+void playShutterSound() {
+    // The system's camera shutter, kept alive while it plays (NSSound stops when released).
+    static NSSound* shutter = [] {
+        NSString* dir = @"/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system/";
+        for (NSString* name : @[ @"Shutter.aif", @"Grab.aif" ])
+            if (NSSound* s = [[NSSound alloc] initWithContentsOfFile:[dir stringByAppendingString:name] byReference:YES])
+                return s;
+        return (NSSound*)nil;
+    }();
+    if (!shutter) return;
+    [shutter stop];  // a quick second press restarts the click
+    [shutter play];
+}
+
+}  // namespace sc::platform
