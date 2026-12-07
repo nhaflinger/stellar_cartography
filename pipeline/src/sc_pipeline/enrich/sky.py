@@ -241,13 +241,9 @@ def card_grid(place: dict, H: int, W: int, reach_r: float = 1.0):
     cols = np.nonzero(np.abs(((np.arange(W) + 0.5) * 360 / W - l0 + 180) % 360 - 180) <= span)[0]
     if not len(rows) or not len(cols):
         return None
-    ll, bb = np.meshgrid(np.radians((cols + 0.5) * 360 / W), np.radians(-90 + (rows + 0.5) * 180 / H))
-    gal = np.stack([np.cos(bb) * np.cos(ll), np.cos(bb) * np.sin(ll), np.sin(bb)], axis=-1)
-    icrs = gal @ A_G                       # A_G is a rotation: its transpose maps back
-    ra = np.degrees(np.arctan2(icrs[..., 1], icrs[..., 0])) % 360
-    dec = np.degrees(np.arcsin(np.clip(icrs[..., 2], -1, 1)))
+    ra, dec = texel_icrs(rows, cols, H, W)
     # Behind the tangent point (more than 90 degrees off) the projection folds: no window there.
-    front = icrs @ _unit(place["ra"], place["dec"]) > 0
+    front = _unit_grid(ra, dec) @ _unit(place["ra"], place["dec"]) > 0
     w, h = 1000.0, 1000.0 * place["height_arcmin"] / place["width_arcmin"]
     with np.errstate(divide="ignore", invalid="ignore"):
         x, y = neb.sky_to_pixel(ra, dec, place, w, h)
@@ -256,17 +252,49 @@ def card_grid(place: dict, H: int, W: int, reach_r: float = 1.0):
     return rows, cols, np.where(front, neb.window(u, v), 0.0), radius
 
 
+def texel_icrs(rows: np.ndarray, cols: np.ndarray, H: int, W: int) -> tuple[np.ndarray, np.ndarray]:
+    """(ra, dec) in degrees of the dome texels' centres, as (len(rows), len(cols)) grids."""
+    from ..coords import A_G
+
+    ll, bb = np.meshgrid(np.radians((cols + 0.5) * 360 / W), np.radians(-90 + (rows + 0.5) * 180 / H))
+    gal = np.stack([np.cos(bb) * np.cos(ll), np.cos(bb) * np.sin(ll), np.sin(bb)], axis=-1)
+    icrs = gal @ A_G                       # A_G is a rotation: its transpose maps back
+    return np.degrees(np.arctan2(icrs[..., 1], icrs[..., 0])) % 360, np.degrees(np.arcsin(np.clip(icrs[..., 2], -1, 1)))
+
+
+def _unit_grid(ra: np.ndarray, dec: np.ndarray) -> np.ndarray:
+    a, d = np.radians(ra), np.radians(dec)
+    return np.stack([np.cos(d) * np.cos(a), np.cos(d) * np.sin(a), np.sin(d)], axis=-1)
+
+
+def has_image(r) -> bool:
+    """A card with an image (a dark cloud's card has none: it is only a name and a place)."""
+    return isinstance(r.get("texture"), str) and bool(r.get("texture"))
+
+
 def _place(r) -> dict:
     return {"ra": r["ra_deg"], "dec": r["dec_deg"], "width_arcmin": r["width_arcmin"],
             "height_arcmin": r["height_arcmin"], "north_deg": r["north_deg"]}
 
 
-def mask_nebulae(halpha: np.ndarray, nebulae: pd.DataFrame) -> int:
-    """Remove each card's patch from the hydrogen glow (with the card's own soft edge), so its
-    light is drawn once: by the card. Returns the texels touched."""
+def mask_nebulae(halpha: np.ndarray, nebulae: pd.DataFrame, tex_dir: Path | None = None) -> int:
+    """Draw each card's light once. A photograph's or galaxy's patch is removed from the hydrogen
+    glow (with the card's own soft edge); a survey card holds only the nebula's structure, so its
+    own light is taken out and the smooth glow beneath stays. Returns the texels touched."""
+    from . import nebulae as neb                          # (it imports this module)
     H, W = halpha.shape
     touched = 0
     for _, r in nebulae.iterrows():
+        if not has_image(r):
+            continue
+        if tex_dir is not None and neb.is_survey(r):
+            rows, cols, light = neb.survey_light_on_dome(r, tex_dir, H, W)
+            sub = halpha[np.ix_(rows, cols)]
+            halpha[np.ix_(rows, cols)] = np.clip(sub - light, 0, None)
+            touched += int((light > 0).sum())
+    for _, r in nebulae.iterrows():
+        if not has_image(r) or (tex_dir is not None and neb.is_survey(r)):
+            continue
         grid = card_grid(_place(r), H, W)
         if grid is None:
             continue
@@ -304,13 +332,21 @@ def flatten_galaxies(img: np.ndarray, nebulae: pd.DataFrame) -> int:
     """Under each galaxy card, lower the dome's starlight to the Milky Way's level around it (with
     the card's soft edge): the card draws the galaxy. Returns the galaxies done."""
     done = 0
-    for _, r in nebulae.iterrows():
-        if not int(r.get("galaxy", 0) or 0):
+    galaxies = nebulae[(nebulae["galaxy"].fillna(0).astype(int) == 1) & nebulae.apply(has_image, axis=1)]
+    for _, r in galaxies.iterrows():
+        # A card within a larger galaxy's (the Tarantula in the LMC) takes its light from that card.
+        if any(o["width_arcmin"] > r["width_arcmin"] and _separation(o, r) < 0.375 * o["width_arcmin"] / 60
+               for _, o in galaxies.iterrows()):
             continue
         rows, cols, win, rgb, floor = _galaxy_split(img, _place(r))
         img[np.ix_(rows, cols, [0, 1, 2])] = rgb * (1.0 - win)[..., None] + floor * win[..., None]
         done += 1
     return done
+
+
+def _separation(a, b) -> float:
+    """Degrees between two cards' centres."""
+    return float(np.degrees(np.arccos(np.clip(_unit(a["ra_deg"], a["dec_deg"]) @ _unit(b["ra_deg"], b["dec_deg"]), -1, 1))))
 
 
 def _unit(ra_deg: float, dec_deg: float) -> np.ndarray:
@@ -376,7 +412,7 @@ def build(build_dir: Path, refetch: bool, mag_min: float = 9.0, bins_per_deg: in
     masked, galaxies = 0, 0
     cards = pd.read_csv(build_dir / "nebulae.tsv", sep="\t") if (build_dir / "nebulae.tsv").exists() else None
     if cards is not None:
-        masked = mask_nebulae(halpha, cards)
+        masked = mask_nebulae(halpha, cards, build_dir / "textures")
     img, stats = make_dome(t, bins_per_deg, halpha)
     if cards is not None:
         galaxies = flatten_galaxies(img, cards)
