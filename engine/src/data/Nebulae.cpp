@@ -56,6 +56,8 @@ bool Nebulae::load(const std::string& buildDir) {
         n.peak = float(t.num("peak"));
         const double ep = t.num("expose_peak");  // NaN (absent or empty): the card's own peak
         n.exposePeak = ep > 0 ? float(ep) : n.peak;
+        const double mb = t.num("max_boost");  // NaN (absent or empty): no limit of its own
+        n.maxBoost = mb > 0 ? float(mb) : 0.0f;
         n.galaxy = t.num("galaxy") == 1.0;  // NaN (no column) is false
         // A card without an image (a dark cloud) is a name, a place and a description.
         if (!(n.distPc > 0 && n.widthArcmin > 0 && n.heightArcmin > 0)) continue;

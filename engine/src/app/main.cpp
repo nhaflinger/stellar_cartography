@@ -993,7 +993,7 @@ int run(const Options& opt) {
                     if (length(n.center - camera.current.target) < 1e-9) {
                         onNebula = true;
                         const float peak = renderer.nebulaPeakLight(n) * renderer.settings.displayExposure;
-                        if (peak > 0) goal = std::clamp(kNebulaWhite / peak, 1.0f, 1000.0f);
+                        if (peak > 0) goal = std::clamp(kNebulaWhite / peak, 1.0f, n.maxBoost > 0 ? n.maxBoost : 1000.0f);
                     }
             const float ease = float(1.0 - std::exp(-2.0 * dt));
             float& b = renderer.settings.exposureBoost;
