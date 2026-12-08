@@ -193,7 +193,7 @@ void ResolvedStars::update(const View& view, const data::StarCatalog& cat, float
         const auto& s = cat.stars[i];
         if (s.flags & data::StarFlag::Body) continue;  // planets and moons are not stars
         double r = cat.physics[i].radiusRsun * data::kSolarRadiusPc;
-        DVec3 rel = DVec3(double(s.x), double(s.y), double(s.z)) - view.eye;
+        DVec3 rel = positionOf(i, s) - view.eye;
         double d2 = dot(rel, rel);
         if (r * r < d2 * minAngle * minAngle) continue;  // angular radius below threshold (small-angle)
         double d = std::sqrt(d2);
@@ -206,7 +206,7 @@ void ResolvedStars::update(const View& view, const data::StarCatalog& cat, float
 
     for (const Entry& e : entries_) {
         const auto& s = cat.stars[e.index];
-        DVec3 rel = DVec3(double(s.x), double(s.y), double(s.z)) - view.eye;
+        DVec3 rel = positionOf(e.index, s) - view.eye;
         // Hand-over from point to disk, conserving light.
         //
         // Far away a star is a point a pixel or two across carrying its light (StarLightModel),

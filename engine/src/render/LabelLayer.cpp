@@ -60,7 +60,8 @@ void LabelLayer::layout(const View& view, const StarRenderSettings& stars, float
 
         const auto& s = catalog_.stars[l.index];
         const DVec3 pos = bodies && bodies->isBody(l.index) ? bodies->positionPc(l.index)
-                                                             : DVec3(double(s.x), double(s.y), double(s.z));
+                          : movingPosition && l.index >= movingFirst ? movingPosition(l.index)
+                                                                     : DVec3(double(s.x), double(s.y), double(s.z));
         DVec3 rel = pos - view.eye;
         float dist = float(length(rel));
         float flux = starFlux(s.absMag, dist, magRef, stars.exposure);
@@ -68,6 +69,8 @@ void LabelLayer::layout(const View& view, const StarRenderSettings& stars, float
         if (planets && planets->diskPixels(l.index) > 0) flux = std::max(flux, 10.0f);
         auto shown = opacity_.find(l.index);
         const bool wasShown = shown != opacity_.end() && shown->second > 0;
+        const bool hole = s.flags & data::StarFlag::BlackHole;
+        if (hole) flux = minFlux;  // dark: named wherever it is in view, as faint as the threshold
         const bool planet = bodies && bodies->isBody(l.index) && !bodies->isExoplanet(l.index) &&
                             bodies->body(l.index).kind == "planet";
         if (flux < minFlux * (wasShown ? 0.6f : 1.0f) && !planet) continue;  // hysteresis on the threshold too

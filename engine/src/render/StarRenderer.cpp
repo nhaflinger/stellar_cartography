@@ -88,7 +88,8 @@ std::vector<uint8_t> makeGranulation() {
 
 }  // namespace
 
-StarRenderer::StarRenderer(rhi::Device& device, rhi::PixelFormat outputFormat) : device_(device), bloom_(device) {
+StarRenderer::StarRenderer(rhi::Device& device, rhi::PixelFormat outputFormat)
+    : device_(device), bloom_(device), lens_(std::make_unique<BlackHoleLens>(device)) {
     {
         auto t0 = std::chrono::steady_clock::now();
         std::vector<uint8_t> gran = makeGranulation();
@@ -389,8 +390,8 @@ void StarRenderer::render(rhi::CommandList& cmd, const View& view, rhi::Texture*
     }
 
     cmd.beginRenderPass({.colorTarget = hdr_.get(), .load = rhi::LoadOp::Clear, .clear = {0, 0, 0, 0}, .label = "stars and surfaces"});
+    SkyUniforms k{};  // also the lens pass's, for light from off screen
     if (settings.skyDome && (skyTex_ || treeGlow)) {
-        SkyUniforms k{};
         const double th = std::tan(0.5 * double(view.fovY)), ta = th * double(view.width) / double(view.height);
         const double cx[4] = {-1, 1, -1, 1}, cy[4] = {-1, -1, 1, 1};
         for (int i = 0; i < 4; ++i) {
@@ -517,17 +518,22 @@ void StarRenderer::render(rhi::CommandList& cmd, const View& view, rhi::Texture*
     }
     cmd.endRenderPass();
 
+    // A black hole near enough to bend the view: the scene, lensed (with its disc), replaces it.
+    rhi::Texture* scene = hdr_.get();
+    if (lensTarget_ && BlackHoleLens::visible(*lensTarget_, view, lens_->settings.minPixels))
+        scene = lens_->apply(cmd, hdr_.get(), view, *lensTarget_, k, settings.skyDome ? skyTex_.get() : nullptr);
+
     bloom_.falloff = settings.bloomFalloff;
     bloom_.threshold = settings.bloomThreshold;
     bloom_.pixelScale = view.pixelScale;
-    if (settings.bloom) bloom_.apply(cmd, hdr_.get(), resolved ? &resolved->bloomDisks() : nullptr);
+    if (settings.bloom) bloom_.apply(cmd, scene, resolved ? &resolved->bloomDisks() : nullptr);
 
-    rhi::Texture* bloomTex = bloom_.result() ? bloom_.result() : hdr_.get();
+    rhi::Texture* bloomTex = bloom_.result() ? bloom_.result() : scene;
     TonemapUniforms t{settings.displayExposure, settings.bloom && bloom_.result() ? settings.bloomStrength : 0.0f,
                       float(output->width()), float(output->height())};
     cmd.beginRenderPass({.colorTarget = output, .load = rhi::LoadOp::DontCare, .label = "tonemap"});
     cmd.setPipeline(tonemapPipeline_.get());
-    cmd.setTexture(rhi::ShaderStage::Fragment, 0, hdr_.get());
+    cmd.setTexture(rhi::ShaderStage::Fragment, 0, scene);
     cmd.setTexture(rhi::ShaderStage::Fragment, 1, bloomTex);
     cmd.setBytes(rhi::ShaderStage::Fragment, 0, &t, sizeof t);
     cmd.draw(rhi::PrimitiveTopology::Triangle, 3);

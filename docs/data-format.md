@@ -95,7 +95,7 @@ Written by `sc-pipeline enrich` into an existing build. All of them are optional
 - UTF-8, tab-separated, one header row. An empty field means null.
 - `index` is the record index in `stars.scst`, so the files join to every other per-record file (`solar_system.tsv` has no `index`: see below).
 - Unlike `stars.info.tsv`, the rows are **sparse**: only matched stars appear. A star can have several rows in `planets.tsv` and `doubles.tsv`. Rows are sorted by `index`.
-- Raw downloads are cached in `data/raw/{simbad,planets,wds,solar,nebulae,gaia_stars,gaia_sky,halpha}/`. `--refetch` downloads them again.
+- Raw downloads are cached in `data/raw/{simbad,planets,wds,solar,nebulae,gaia_stars,gaia_sky,halpha,black_holes}/`. `--refetch` downloads them again.
 - Sources and their required credit lines are listed under `enrichment.attribution` in `manifest.json`.
 - The engine (`engine/src/data/StarExtras.cpp`) finds columns by header name and ignores unknown ones, so new columns can be added without breaking it. Rows whose `index` is out of range are skipped; in `planets.tsv` they are kept with no host.
 
@@ -369,6 +369,32 @@ Nebulae too large for an observatory photograph are survey mosaics, built like t
 4. **Brightness:** a scale fitted (beside a free zero level, which is not drawn) to the dome's hydrogen glow as the engine draws it (10 times its physical brightness) at the dome's resolution, inside the card's window and outside any smaller card on it. The sky stage then takes the card's own light, averaged over each dome texel, out of the dome's hydrogen glow, rather than clearing the glow under the card as for a photograph: the dome keeps the smooth glow and the card adds the fine structure.
 
 Cards overlap: the Pelican lies on the North America Nebula's card, the Horsehead on the Flame's, the Orion Nebula on Barnard's Loop's, the Vela remnant and the Carina Nebula on the Gum Nebula's, the Tarantula on the Large Magellanic Cloud's. The cards are built largest first. A smaller card's window is then cut out of every larger card it lies on, so each part of the sky's light is drawn once, by the sharpest card holding it. A photograph without a catalogued magnitude takes its brightness from the card it lies in, before the cut (the Tarantula, the Horsehead), or, lying in none, from the dome's hydrogen glow as drawn under its window (the Rosette).
+
+### `black_holes.tsv`
+
+Black holes (`sc-pipeline enrich --only blackholes`), one row each, not joined to `stars.scst` (no `index`): the engine appends a dark record for each, and for Gaia's a record for its luminous companion, after the Solar System's bodies.
+
+- **Gaia DR4** (`gaiadr4.bh_two_body_orbit`, `confidence_level` 1): the 26 dormant black holes, with the whole orbit of the luminous star about its dark companion. Distance 1 / (parallax − `tentative_parallax_bias`). `t_peri_jd` = 2457936.875 (J2017.5, DR4's reference epoch) + `t_periastron`.
+- **BlackCAT** (Corral-Santana et al. 2016, VizieR J/A+A/587/A61): X-ray transients whose black hole's mass is measured (with errors, or as a range narrower than a factor of 2) and whose distance is known. A mass ratio above 1 is read as M1 / M2.
+- **Cygnus X-1** (Miller-Jones et al. 2021) and **Sagittarius A\*** (GRAVITY Collaboration 2022): from the published values.
+
+| column | meaning |
+|---|---|
+| `id`, `name`, `aliases` | key, display name, other names (comma-separated) |
+| `kind` | `dormant` (Gaia), `xray`, `supermassive` |
+| `disc` | the accretion flow drawn: `none`, `quiet` (a transient in quiescence), `active` (Cygnus X-1, GRS 1915+105), `faint` (Sgr A\*'s glow) |
+| `ra`, `dec`, `l`, `b`, `dist_pc` | position (degrees, parsecs) |
+| `x`, `y`, `z` | the barycentre, heliocentric Galactic, parsecs |
+| `east_x/y/z`, `north_x/y/z` | the sky's east and north there (unit vectors, Galactic): the frame of an orbit given on the sky |
+| `mass`, `mass_lo`, `mass_hi` | the black hole's mass and its range (solar masses) |
+| `companion_mass`, `companion_type` | the companion star's mass and spectral type |
+| `companion_absmag`, `companion_teff`, `companion_radius_rsun`, `companion_r/g/b` | Gaia's luminous companions: drawn as a star (absolute V, from G and BP − RP dereddened) |
+| `period_d`, `ecc`, `incl_deg`, `omega_deg`, `node_deg`, `t_peri_jd` | the orbit. Gaia's: complete (ω the luminous star's argument of periastron). X-ray binaries: period and inclination (the node is not known) |
+| `a_au` | the relative orbit's semi-major axis (Kepler's third law from the period and both masses) |
+| `disc_outer_au` | the disc's outer edge: 0.7 of the black hole's Roche lobe (Eggleton 1983) |
+| `gaia_dr4`, `ref`, `notes` | Gaia DR4 source id, references, a sentence for the panel |
+
+The engine draws only the inner 1,000 Schwarzschild radii of a disc (beyond, it is too cool to see), and the lensing with it (`render/BlackHoleLens`, `shaders/metal/Lens.metal`).
 
 ### `gaia_stars.scst`
 
