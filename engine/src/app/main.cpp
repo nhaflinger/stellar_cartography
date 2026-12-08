@@ -308,13 +308,8 @@ std::vector<std::pair<ScreenRect, int>> drawNebulaLabels(TextRenderer& text, con
 // Brighten faint stars as the camera pulls back, so large regions stay readable.
 float autoGain(double distance, bool enabled) {
     if (!enabled) return 0.0f;
-#if defined(__linux__)
-    // Linux: half the lift (at most 2.5 magnitudes). At full strength the zoomed-out views (2, 3)
-    // drown in bloom here; the Mac keeps its tuning.
+    // At most 2.5 magnitudes: at more, the zoomed-out views (2, 3) drown in bloom.
     constexpr float kRate = 0.5f * 0.45f * 5.0f, kMax = 2.5f;
-#else
-    constexpr float kRate = 0.45f * 5.0f, kMax = 5.0f;
-#endif
     return std::min(kRate * float(std::log10(std::max(distance, 10.0) / 10.0)), kMax);
 }
 

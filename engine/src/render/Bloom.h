@@ -30,7 +30,7 @@ public:
                                 // glow sizes now come from bloom
     float falloff = 0.5f;       // weight of each coarser level relative to the finer one
     float threshold = 0.0f;     // HDR luminance below which nothing glows
-    float pixelScale = 2.0f;    // pixels per point (Linux: level 0's size follows it, see ensureLevels)
+    float pixelScale = 2.0f;    // pixels per point (level 0's size follows it, see ensureLevels)
 
 private:
     void ensureLevels(uint32_t width, uint32_t height);

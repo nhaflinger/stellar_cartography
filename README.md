@@ -68,7 +68,7 @@ cmake -S . -B build -G Ninja && cmake --build build
 
 The Vulkan shaders in `shaders/vulkan/` are GLSL ports of the Metal shaders in `shaders/metal/`, one file per entry point; a change to a `.metal` shader needs the same change there. `SC_VK_VALIDATION=1` turns on the Vulkan validation layer, and `SC_GPU=name` picks a GPU by name. Screenshots go to `~/Pictures/Stellar Cartography`. Movie recording (R) is not available on Linux yet.
 
-The Linux build tones down the auto-gain (the brightening as the camera pulls back) under `#if defined(__linux__)`: it lifts the catalogue stars half as much (at most 2.5 magnitudes) and leaves Gaia's field stars alone, so views 2 and 3 do not wash out in bloom. On a display at 1 pixel per point it also starts the bloom at full resolution, so glows are as wide on screen as at the Mac's 2 pixels per point (`src/render/Bloom.cpp`). The Mac keeps its tuning.
+On a display at 1 pixel per point the bloom starts at full resolution, so glows are as wide on screen as at a Retina Mac's 2 pixels per point (`src/render/Bloom.cpp`).
 
 Selecting a star (click, or `/` to search) shows its details on the right: SIMBAD's identifiers, spectroscopy, radial velocity and HR position. When the enrichment files are in the build, a system panel on the left shows the star's companions and planets, with an orbit diagram and the habitable zone. The Sun's own planets are built in.
 
@@ -93,7 +93,7 @@ Screenshots and movies: P saves a screenshot, with a shutter click, to `~/Pictur
 
 GPU timing: `SC_FRAME_LOG=1` prints each frame's GPU time (`gpu_ms`) on both platforms. On macOS, `engine/tools/gpu_profile.py -- --view sun --frames 1000` records an Instruments Metal System Trace and prints the GPU time of each render pass. Add `--binary` to profile another build. It needs Xcode. Apple GPUs change clock speed with load, so compare builds over alternating runs rather than single runs.
 
-Layout: `src/rhi/` holds the GPU abstraction (Metal backend in `rhi/metal/`, Vulkan in `rhi/vulkan/`). `src/platform/` holds the window and input (Cocoa in `platform/macos/`, GLFW and GTK in `platform/linux/`). `src/render/` holds the camera and star renderer, and `shaders/` holds the shaders: Metal in `shaders/metal/`, their Vulkan ports in `shaders/vulkan/`, and `ShaderShared.h`, the structs both share with the C++. Those directories hold the platform-specific code, apart from the Linux-only tuning in `src/app/main.cpp`, `src/render/StarRenderer.cpp` and `src/render/Bloom.cpp`.
+Layout: `src/rhi/` holds the GPU abstraction (Metal backend in `rhi/metal/`, Vulkan in `rhi/vulkan/`). `src/platform/` holds the window and input (Cocoa in `platform/macos/`, GLFW and GTK in `platform/linux/`). `src/render/` holds the camera and star renderer, and `shaders/` holds the shaders: Metal in `shaders/metal/`, their Vulkan ports in `shaders/vulkan/`, and `ShaderShared.h`, the structs both share with the C++. Those directories hold all the platform-specific code.
 
 Data goes under `data/`. Set `SC_DATA_DIR` to put it somewhere else, such as an external drive. The output format is specified in [docs/data-format.md](docs/data-format.md).
 
@@ -105,7 +105,7 @@ The engine draws only the stars a view can resolve, and everything else as summe
 - **Streaming:** each view opens the nodes it needs, brightest first, within about 16 million points. Bright stars are drawn as points; faint ones are summed into a glow layer, the Milky Way's unresolved light, drawn from a sample of about 2 million points (every Nth star, carrying N stars' light).
 - **Light grids:** every node also stores its whole subtree's light in 8 × 8 × 8 cells of its cube (`light.bin`). A node left closed is drawn as one soft point per cell, so distant regions keep their dust lanes and star clouds.
 - **Layers:** the Gaia DR3 points (G < 12) fade into the glow as the camera moves out; the sky dome behind holds the light of fainter stars and the hydrogen glow; image cards hold the nebulae and galaxies, and the dome leaves out what they hold, so no light is drawn twice.
-- **Exposure:** the tree gives the right brightness at every distance, so auto-gain starts off when it is loaded. A view held on a nebula stretches only the nebulae and the hydrogen glow, not the stars.
+- **Exposure:** without the tree, auto-gain (X) brightens the catalogue's stars as the camera pulls back, by at most 2.5 magnitudes; Gaia's G < 12 points are left at their true brightness, as millions of lifted stars wash the zoomed-out views (2, 3) out to white in the bloom. The tree gives the right brightness at every distance, so auto-gain starts off when it is loaded. A view held on a nebula stretches only the nebulae and the hydrogen glow, not the stars.
 
 With the tree, GPU time on the development Mac is about 7 to 14 ms a frame from 12 pc to 1.5 kpc out. The formats are in [docs/data-format.md](docs/data-format.md).
 
