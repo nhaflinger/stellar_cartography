@@ -1,11 +1,12 @@
 #pragma once
 
 // Rendering Hardware Interface: the only GPU API the rest of the engine sees.
-// Backends: Metal (now). Planned: Vulkan for graphics on Windows/Linux, with CUDA for
-// compute sharing memory through Vulkan external-memory interop.
+// Backends: Metal (macOS) and Vulkan (Linux). Planned: CUDA for compute sharing memory through
+// Vulkan external-memory interop.
 //
 // Shaders are referenced by entry-point name; each backend loads its own compiled library
-// (Metal: .metallib; Vulkan: SPIR-V) built from the same shader sources.
+// (Metal: shaders.metallib from shaders/*.metal; Vulkan: a directory of <entry>.spv files from
+// the GLSL ports in shaders/vulkan/).
 
 #include <cstddef>
 #include <cstdint>
@@ -84,8 +85,14 @@ public:
     virtual ~RenderPipeline() = default;
 };
 
+// Linux: the X11 window a swapchain presents to (what Window::nativeSurface returns there).
+struct XlibSurface {
+    void* display = nullptr;   // Display*
+    unsigned long window = 0;  // Window
+};
+
 struct SwapchainDesc {
-    void* nativeSurface = nullptr;  // macOS: CAMetalLayer*
+    void* nativeSurface = nullptr;  // macOS: CAMetalLayer*; Linux: XlibSurface*
     uint32_t width = 0, height = 0;
     PixelFormat format = PixelFormat::BGRA8Unorm_sRGB;
     bool vsync = true;
@@ -170,5 +177,7 @@ public:
 };
 
 std::unique_ptr<Device> createDevice(Backend backend);
+// The backend this build has: Metal on macOS, Vulkan on Linux.
+Backend defaultBackend();
 
 }  // namespace sc::rhi

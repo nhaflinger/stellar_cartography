@@ -6,6 +6,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <future>
+#include <thread>
 #include <vector>
 
 #include "ShaderShared.h"
@@ -164,21 +166,41 @@ void StarRenderer::setSkyDome(const data::SkyDome& dome) {
 
 void StarRenderer::setNebulae(const data::Nebulae& nebulae, const std::string& buildDir) {
     cards_.clear();
-    for (const data::Nebula& n : nebulae.all()) {
-        if (n.texture.empty()) continue;  // a dark cloud: nothing to draw
+    std::vector<const data::Nebula*> todo;
+    for (const data::Nebula& n : nebulae.all())
+        if (!n.texture.empty()) todo.push_back(&n);  // no texture: a dark cloud, nothing to draw
+    // The images are large (4096 px and up): decoding them one after another is most of the
+    // start-up time. They are decoded in parallel, a batch at a time (so only a batch's pixels
+    // are held at once), and uploaded here in order.
+    struct Decoded {
+        bool ok = false;
         uint32_t w = 0, h = 0;
         std::vector<uint8_t> bgra;
-        if (!platform::loadImage(buildDir + "textures/" + n.texture, w, h, bgra)) {
-            std::fprintf(stderr, "nebula %s: cannot read textures/%s\n", n.id.c_str(), n.texture.c_str());
-            continue;
+    };
+    const size_t batch = std::max(2u, std::min(8u, std::thread::hardware_concurrency()));
+    for (size_t first = 0; first < todo.size(); first += batch) {
+        std::vector<std::future<Decoded>> jobs;
+        for (size_t i = first; i < std::min(todo.size(), first + batch); ++i)
+            jobs.push_back(std::async(std::launch::async, [path = buildDir + "textures/" + todo[i]->texture] {
+                Decoded d;
+                d.ok = platform::loadImage(path, d.w, d.h, d.bgra);
+                return d;
+            }));
+        for (size_t j = 0; j < jobs.size(); ++j) {
+            const data::Nebula& n = *todo[first + j];
+            Decoded d = jobs[j].get();
+            if (!d.ok) {
+                std::fprintf(stderr, "nebula %s: cannot read textures/%s\n", n.id.c_str(), n.texture.c_str());
+                continue;
+            }
+            auto tex = device_.createTexture({.width = d.w,
+                                              .height = d.h,
+                                              .mipmapped = true,
+                                              .format = rhi::PixelFormat::BGRA8Unorm_sRGB,
+                                              .debugName = "nebula " + n.id});
+            device_.uploadTexture(tex.get(), d.bgra.data(), size_t(d.w) * 4);
+            cards_.push_back({&n, std::move(tex)});
         }
-        auto tex = device_.createTexture({.width = w,
-                                          .height = h,
-                                          .mipmapped = true,
-                                          .format = rhi::PixelFormat::BGRA8Unorm_sRGB,
-                                          .debugName = "nebula " + n.id});
-        device_.uploadTexture(tex.get(), bgra.data(), size_t(w) * 4);
-        cards_.push_back({&n, std::move(tex)});
     }
 }
 
@@ -434,6 +456,11 @@ void StarRenderer::render(rhi::CommandList& cmd, const View& view, rhi::Texture*
         StarUniforms f = u;
         f.recordBase = kFieldBase;
         f.tint = settings.fieldTint ? 1.0f : 0.0f;
+#if defined(__linux__)
+        // Linux: the auto-gain lifts only the sparse catalogue stars, not Gaia's millions, which
+        // at the zoomed-out views would wash the sky out to white. The Mac keeps its tuning.
+        f.magReference -= magReferenceOffset;
+#endif
         if (treeGlow && !settings.fieldTint) {  // its faint stars are partly in the glow (above)
             f.faintFlux = settings.treeStarFlux;
             f.faintKeep = 1.0f - treeGlowWeight;
@@ -494,6 +521,7 @@ void StarRenderer::render(rhi::CommandList& cmd, const View& view, rhi::Texture*
 
     bloom_.falloff = settings.bloomFalloff;
     bloom_.threshold = settings.bloomThreshold;
+    bloom_.pixelScale = view.pixelScale;
     if (settings.bloom) bloom_.apply(cmd, hdr_.get(), resolved ? &resolved->bloomDisks() : nullptr);
 
     rhi::Texture* bloomTex = bloom_.result() ? bloom_.result() : hdr_.get();

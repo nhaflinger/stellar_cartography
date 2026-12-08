@@ -108,6 +108,61 @@ if(APPLE)
         VERBATIM)
     add_custom_target(shaders ALL DEPENDS ${METALLIB})
     add_dependencies(stellar shaders)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Vulkan REQUIRED)
+    find_package(PkgConfig REQUIRED)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    find_package(PNG REQUIRED)
+    find_package(JPEG REQUIRED)
+    find_package(Threads REQUIRED)
+    pkg_check_modules(SC_LINUX REQUIRED IMPORTED_TARGET glfw3 gtk+-3.0 freetype2 fontconfig x11)
+    find_program(GLSLANG_VALIDATOR glslangValidator REQUIRED)
+
+    target_sources(stellar PRIVATE
+        src/rhi/vulkan/VulkanRHI.cpp
+        src/platform/linux/LinuxWindow.cpp
+        src/platform/linux/LinuxFont.cpp
+        src/platform/linux/LinuxPlatform.cpp
+    )
+    target_compile_definitions(stellar PRIVATE SC_RHI_VULKAN=1)
+    # GCC warns on aggregate initialisers that name only some members ({.width = ...}, and Vulkan's
+    # {VK_STRUCTURE_TYPE_...} idiom), which Clang does not; both leave the rest zeroed, as intended.
+    target_compile_options(stellar PRIVATE -Wno-missing-field-initializers)
+    target_link_libraries(stellar PRIVATE Vulkan::Vulkan PkgConfig::SC_LINUX PNG::PNG JPEG::JPEG Threads::Threads)
+
+    # ---- GLSL shaders -> shaders/<entry>.spv next to the executable ------------------------
+    # The GLSL files are hand ports of the Metal shaders (see shaders/vulkan/Common.glsl), one per
+    # entry point; ShaderShared.glsl is generated from the C++/Metal ShaderShared.h.
+    set(VK_SHADER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/shaders/vulkan)
+    set(SPIRV_DIR ${CMAKE_CURRENT_BINARY_DIR}/shaders)
+    set(GEN_DIR ${CMAKE_CURRENT_BINARY_DIR}/shaders_gen)
+    set(SHARED_GLSL ${GEN_DIR}/ShaderShared.glsl)
+    add_custom_command(
+        OUTPUT ${SHARED_GLSL}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${GEN_DIR}
+        COMMAND Python3::Interpreter -I ${VK_SHADER_DIR}/gen_shared.py
+                ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ShaderShared.h ${SHARED_GLSL}
+        DEPENDS ${VK_SHADER_DIR}/gen_shared.py ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ShaderShared.h
+        COMMENT "Generating ShaderShared.glsl"
+        VERBATIM)
+    file(GLOB VK_SHADER_SOURCES CONFIGURE_DEPENDS ${VK_SHADER_DIR}/*.vert ${VK_SHADER_DIR}/*.frag)
+    file(GLOB VK_SHADER_INCLUDES CONFIGURE_DEPENDS ${VK_SHADER_DIR}/*.glsl)
+    set(SPIRV_FILES)
+    foreach(src ${VK_SHADER_SOURCES})
+        get_filename_component(name ${src} NAME_WE)
+        set(spv ${SPIRV_DIR}/${name}.spv)
+        add_custom_command(
+            OUTPUT ${spv}
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${SPIRV_DIR}
+            COMMAND ${GLSLANG_VALIDATOR} -V --target-env vulkan1.3 --quiet -g
+                    -I${VK_SHADER_DIR} -I${GEN_DIR} ${src} -o ${spv}
+            DEPENDS ${src} ${VK_SHADER_INCLUDES} ${SHARED_GLSL}
+            COMMENT "Compiling GLSL shader ${name}"
+            VERBATIM)
+        list(APPEND SPIRV_FILES ${spv})
+    endforeach()
+    add_custom_target(shaders ALL DEPENDS ${SPIRV_FILES})
+    add_dependencies(stellar shaders)
 else()
-    message(FATAL_ERROR "Only the macOS/Metal backend exists so far (Linux/Vulkan planned).")
+    message(FATAL_ERROR "Stellar Cartography builds on macOS (Metal) and Linux (Vulkan).")
 endif()
