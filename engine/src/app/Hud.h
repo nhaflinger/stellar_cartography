@@ -35,6 +35,7 @@ struct HudState {
     double speedPcPerSec = 0.0;   // fly-to speed; shown while > 0
     bool reticleTravel = true;    // travel style: reticle approach, or the plotted route
     double recordingSeconds = -1.0;  // >= 0 while a movie records (its length so far)
+    bool recordingOverlays = false;  // the movie takes the panels and status too
     std::string notice;              // a brief note (a file saved), shown at noticeOpacity
     float noticeOpacity = 0.0f;
 };
@@ -51,5 +52,8 @@ std::vector<ScreenRect> hudRegions(const TextRenderer& text, const View& view, c
 
 // Queues the status bar and speed readout onto text.
 void drawHud(TextRenderer& text, const View& view, const HudState& state);
+
+// Queues the REC light and time, and the brief note below it (never in a movie: drawn last).
+void drawRecordingIndicator(TextRenderer& text, const View& view, const HudState& state);
 
 }  // namespace sc
