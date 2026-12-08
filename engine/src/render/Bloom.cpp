@@ -23,14 +23,10 @@ Bloom::Bloom(rhi::Device& device) : device_(device) {
 }
 
 void Bloom::ensureLevels(uint32_t width, uint32_t height) {
-#if defined(__linux__)
     // The blur works in pixels, and the look was tuned on a Retina Mac (2 pixels per point), where
     // level 0 at half resolution is one texel per point. On a 1x display that would make every
-    // glow twice as wide on screen, so level 0 is kept at one texel per point here too.
+    // glow twice as wide on screen, so level 0 is kept at one texel per point there too.
     const uint32_t divisor = std::clamp(uint32_t(std::lround(pixelScale)), 1u, 2u);
-#else
-    const uint32_t divisor = 2;
-#endif
     if (width == width_ && height == height_ && divisor == divisor_ && !levels_.empty()) return;
     width_ = width;
     height_ = height;

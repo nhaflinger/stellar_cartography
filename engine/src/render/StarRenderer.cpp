@@ -300,8 +300,8 @@ void StarRenderer::render(rhi::CommandList& cmd, const View& view, rhi::Texture*
                       float(view.eye.z - double(u.cameraPos.z)), 0.0f};
     StarSuppressList noSuppress{};
     const StarSuppressList& sup = resolved ? resolved->suppress() : noSuppress;
-    // Every star point, the catalogue's and Gaia's alike, follows the auto-gain (magReferenceOffset)
-    // and the photographic look's gain (as a long exposure brightens its stars with its glow).
+    // The catalogue's star points follow the auto-gain (magReferenceOffset; Gaia's G < 12 points
+    // do not, see below), and every star point the photographic look's gain (as a long exposure brightens its stars with its glow).
     const float photoMag = settings.skyPhoto ? 2.5f * std::log10(std::max(settings.skyPhotoGain, 1e-3f)) : 0.0f;
     u.magReference = settings.magReference + magReferenceOffset + photoMag;
     u.exposure = settings.exposure;
@@ -456,11 +456,9 @@ void StarRenderer::render(rhi::CommandList& cmd, const View& view, rhi::Texture*
         StarUniforms f = u;
         f.recordBase = kFieldBase;
         f.tint = settings.fieldTint ? 1.0f : 0.0f;
-#if defined(__linux__)
-        // Linux: the auto-gain lifts only the sparse catalogue stars, not Gaia's millions, which
-        // at the zoomed-out views would wash the sky out to white. The Mac keeps its tuning.
+        // The auto-gain lifts only the sparse catalogue stars, not Gaia's millions, which at the
+        // zoomed-out views would wash the sky out to white in the bloom.
         f.magReference -= magReferenceOffset;
-#endif
         if (treeGlow && !settings.fieldTint) {  // its faint stars are partly in the glow (above)
             f.faintFlux = settings.treeStarFlux;
             f.faintKeep = 1.0f - treeGlowWeight;

@@ -110,8 +110,8 @@ public:
     // drawn; 0 before the first frame.
     float nebulaPeakLight(const data::Nebula& n) const { return lastSurfaceScale_ * n.exposePeak * settings.nebulaStrength; }
 
-    // magReferenceOffset (the zoom-dependent auto gain) is added to settings.magReference for every
-    // star point, the catalogue's and Gaia's; the dome and nebula cards keep settings.magReference.
+    // magReferenceOffset (the zoom-dependent auto gain) is added to settings.magReference for the
+    // catalogue's star points, not Gaia's G < 12 points; the dome and nebula cards keep settings.magReference.
     // resolved: stars currently drawn as disks (may be null). timeSeconds animates surfaces.
     // How much of the sky's starlight comes from the star tree's glow rather than the dome: 0 near
     // the Sun, rising to 1 between settings.treeGlowFrom and treeGlowTo (0 without the tree).
