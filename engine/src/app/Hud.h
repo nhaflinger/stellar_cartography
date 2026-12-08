@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "core/Math.h"
@@ -33,6 +34,9 @@ struct HudState {
     DVec3 target;                 // orbit target, parsecs
     double speedPcPerSec = 0.0;   // fly-to speed; shown while > 0
     bool reticleTravel = true;    // travel style: reticle approach, or the plotted route
+    double recordingSeconds = -1.0;  // >= 0 while a movie records (its length so far)
+    std::string notice;              // a brief note (a file saved), shown at noticeOpacity
+    float noticeOpacity = 0.0f;
 };
 
 // Non-ASCII characters the HUD draws (the speed readout's scientific notation).

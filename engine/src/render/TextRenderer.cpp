@@ -1,5 +1,6 @@
 #include "render/TextRenderer.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -77,19 +78,20 @@ void TextRenderer::emitGlyphs(std::string_view s, float x, float baselineY, Rgba
     }
 }
 
-void TextRenderer::flush(rhi::CommandList& cmd, rhi::Texture* target) {
-    if (vertices_.empty()) return;
+void TextRenderer::flush(rhi::CommandList& cmd, rhi::Texture* target, size_t first, size_t last) {
+    last = std::min(last, vertices_.size());
+    if (first >= last) return;
 
     // Each ring slot is reused only after kRingSize frames, when the GPU is done with it
     // (Device::beginCommandList bounds frames in flight to the same number).
     auto& buf = ring_[ringIndex_];
     ringIndex_ = (ringIndex_ + 1) % kRingSize;
-    size_t bytes = vertices_.size() * sizeof(TextVertex);
+    size_t bytes = (last - first) * sizeof(TextVertex);
     if (!buf || buf->size() < bytes)
         buf = device_.createBuffer({.size = std::max<size_t>(bytes * 2, 64 * 1024),
                                     .memory = rhi::MemoryUsage::CpuToGpu,
                                     .debugName = "text vertices"});
-    std::memcpy(buf->mapped(), vertices_.data(), bytes);
+    std::memcpy(buf->mapped(), vertices_.data() + first, bytes);
 
     TextUniforms u{float(viewportWidth_), float(viewportHeight_), float(atlas_.width), float(atlas_.height)};
     cmd.beginRenderPass({.colorTarget = target, .load = rhi::LoadOp::Load, .label = "text and panels"});
@@ -97,7 +99,7 @@ void TextRenderer::flush(rhi::CommandList& cmd, rhi::Texture* target) {
     cmd.setBuffer(rhi::ShaderStage::Vertex, kTextBufVertices, buf.get());
     cmd.setBytes(rhi::ShaderStage::Vertex, kTextBufUniforms, &u, sizeof u);
     cmd.setTexture(rhi::ShaderStage::Fragment, 0, atlasTexture_.get());
-    cmd.draw(rhi::PrimitiveTopology::Triangle, uint32_t(vertices_.size()));
+    cmd.draw(rhi::PrimitiveTopology::Triangle, uint32_t(last - first));
     cmd.endRenderPass();
 }
 

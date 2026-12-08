@@ -61,13 +61,15 @@ if(APPLE)
         src/rhi/metal/MetalRHI.mm
         src/platform/macos/CocoaWindow.mm
         src/platform/macos/MacFont.mm
+        src/platform/macos/MacMovie.mm
         src/platform/macos/MacPlatform.mm
     )
     target_compile_definitions(stellar PRIVATE SC_RHI_METAL=1)
     target_compile_options(stellar PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
     target_link_libraries(stellar PRIVATE
         "-framework Cocoa" "-framework Metal" "-framework QuartzCore"
-        "-framework CoreGraphics" "-framework CoreText" "-framework ImageIO")
+        "-framework CoreGraphics" "-framework CoreText" "-framework ImageIO"
+        "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo" "-framework IOSurface")
 
     # ---- Metal shaders -> shaders.metallib next to the executable ------------------------
     set(SHADER_SOURCES

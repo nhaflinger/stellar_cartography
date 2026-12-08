@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <memory>
 #include <string_view>
 #include <vector>
@@ -27,8 +28,11 @@ public:
     void addText(std::string_view utf8, float x, float baselineY, Rgba8 color, bool shadow = true);
     // Filled rectangle (panels, bars), drawn in queue order with the text.
     void addRect(float x0, float y0, float x1, float y1, Rgba8 color);
-    // Draws everything queued since begin() onto target (alpha blended, keeps existing contents).
-    void flush(rhi::CommandList& cmd, rhi::Texture* target);
+    // Draws what was queued since begin() onto target (alpha blended, keeps existing contents):
+    // all of it, or the part from mark first to mark last (marks from mark()). Up to two flushes
+    // a frame (a movie frame is taken between them).
+    void flush(rhi::CommandList& cmd, rhi::Texture* target, size_t first = 0, size_t last = SIZE_MAX);
+    size_t mark() const { return vertices_.size(); }  // where the next queued text starts
 
 private:
     struct TextVertex {
@@ -39,7 +43,7 @@ private:
 
     void emitGlyphs(std::string_view utf8, float x, float baselineY, Rgba8 color);
 
-    static constexpr size_t kRingSize = 3;  // matches frames in flight
+    static constexpr size_t kRingSize = 6;  // frames in flight (3) times flushes a frame (2)
     rhi::Device& device_;
     FontAtlas atlas_;
     std::unique_ptr<rhi::Texture> atlasTexture_;

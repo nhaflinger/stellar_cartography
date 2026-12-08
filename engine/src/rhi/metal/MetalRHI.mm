@@ -6,6 +6,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <functional>
+#include <memory>
+#include <vector>
 #include <stdexcept>
 
 #include "rhi/RHI.h"
@@ -78,6 +81,7 @@ public:
         return &current;
     }
     void resize(uint32_t w, uint32_t h) override { layer.drawableSize = CGSizeMake(w, h); }
+    void setCopyable(bool copyable) override { layer.framebufferOnly = !copyable; }
     uint32_t width() const override { return (uint32_t)layer.drawableSize.width; }
     uint32_t height() const override { return (uint32_t)layer.drawableSize.height; }
     PixelFormat format() const override { return fmt; }
@@ -122,6 +126,15 @@ public:
         [blit generateMipmapsForTexture:static_cast<MetalTexture*>(t)->texture];
         [blit endEncoding];
     }
+    void copyTexture(Texture* src, Texture* dst) override {
+        id<MTLTexture> s = static_cast<MetalTexture*>(src)->texture, d = static_cast<MetalTexture*>(dst)->texture;
+        id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+        [blit copyFromTexture:s sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                   sourceSize:MTLSizeMake(std::min(s.width, d.width), std::min(s.height, d.height), 1)
+                    toTexture:d destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+        [blit endEncoding];
+    }
+    void onCompleted(std::function<void()> fn) override { completed.push_back(std::move(fn)); }
     void setViewport(float x, float y, float w, float h) override {
         [enc setViewport:(MTLViewport){x, y, w, h, 0.0, 1.0}];
     }
@@ -168,8 +181,10 @@ public:
         }
         dispatch_semaphore_t s = sem;
         std::atomic<double>* ms = gpuMs;
+        auto fns = std::make_shared<std::vector<std::function<void()>>>(std::move(completed));
         [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
           if (ms && done.GPUEndTime > done.GPUStartTime) ms->store((done.GPUEndTime - done.GPUStartTime) * 1000.0);
+          for (auto& fn : *fns) fn();
           dispatch_semaphore_signal(s);
         }];
         [cb commit];
@@ -181,6 +196,7 @@ private:
     id<MTLRenderCommandEncoder> enc;
     dispatch_semaphore_t sem;
     std::atomic<double>* gpuMs = nullptr;
+    std::vector<std::function<void()>> completed;
     bool committed = false;
 };
 
@@ -314,6 +330,18 @@ public:
         layer.displaySyncEnabled = d.vsync;
         layer.maximumDrawableCount = 3;
         return std::make_unique<MetalSwapchain>(layer, d.format);
+    }
+
+    std::unique_ptr<Texture> createTextureFromSurface(void* surface, uint32_t w, uint32_t h, PixelFormat f) override {
+        MTLTextureDescriptor* td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:toMTL(f)
+                                                                                      width:w
+                                                                                     height:h
+                                                                                  mipmapped:NO];
+        td.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+        td.storageMode = device.hasUnifiedMemory ? MTLStorageModeShared : MTLStorageModeManaged;
+        id<MTLTexture> t = [device newTextureWithDescriptor:td iosurface:(IOSurfaceRef)surface plane:0];
+        if (!t) throw std::runtime_error("texture over a shared surface failed");
+        return std::make_unique<MetalTexture>(t, f);
     }
 
     std::unique_ptr<CommandList> beginCommandList() override {

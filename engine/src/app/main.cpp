@@ -9,6 +9,7 @@
 #include <fstream>
 #include <cstdlib>
 #include <exception>
+#include <filesystem>
 #include <functional>
 #include <set>
 #include <string>
@@ -767,6 +768,47 @@ int run(const Options& opt) {
     FrameClock frameClock;
     int framesSinceTitle = 0;
 
+    // Movie recording (R): frames copied on the GPU into the writer's buffers, without the panels.
+    std::shared_ptr<platform::MovieWriter> movie;
+    std::string movieName;
+    Clock::time_point movieStart;
+    double movieLastFrame = -1.0;         // seconds into the movie of the last frame taken
+    rhi::Texture* movieTarget = nullptr;  // set while drawing a frame the movie takes
+    std::string notice;                   // a brief note on screen: a file saved, or why not
+    Clock::time_point noticeUntil;
+    auto showNotice = [&](std::string s, bool print = true) {
+        if (print) std::printf("%s\n", s.c_str());
+        notice = std::move(s);
+        noticeUntil = Clock::now() + std::chrono::seconds(4);
+    };
+    auto stopMovie = [&] {
+        if (!movie) return;
+        device->waitIdle();  // the frames in flight reach the writer
+        std::string err;
+        const bool ok = movie->finish(err);
+        const uint64_t frames = movie->framesWritten();
+        movie.reset();
+        swapchain->setCopyable(false);
+        platform::playSound(platform::Sound::RecordStop);
+        if (ok) showNotice("Saved " + movieName + " (" + std::to_string(frames) + " frames)");
+        else showNotice("The movie was not saved: " + err);
+    };
+    auto startMovie = [&] {
+        movieName = "Stellar Cartography " + platform::timestampForFileName() + ".mov";
+        std::string err;
+        auto w = platform::MovieWriter::create(platform::userFolder(platform::UserFolder::Movies) + "/" + movieName,
+                                               swapchain->width(), swapchain->height(), err);
+        if (!w) {
+            showNotice("Cannot record: " + err);
+            return;
+        }
+        movie = std::move(w);
+        movieStart = Clock::now();
+        movieLastFrame = -1.0;
+        swapchain->setCopyable(true);
+        platform::playSound(platform::Sound::RecordStart);
+    };
+
     for (int frame = 0; !window->shouldClose(); ++frame) {
         platform::FrameScope frameScope;
         window->pollEvents();
@@ -849,6 +891,10 @@ int run(const Options& opt) {
         if (in.pressed['-']) s.saturation = std::max(0.0f, s.saturation - 0.2f);
         if (in.pressed['=']) s.saturation += 0.2f;
         if (in.pressed['x']) autoGainOn = !autoGainOn;
+        if (in.pressed['r']) {
+            if (movie) stopMovie();
+            else startMovie();
+        }
         if (in.pressed['k'] && renderer.fieldStarCount() > 0) {  // Gaia's points: on -> tinted -> off
             auto& st = renderer.settings;
             if (!st.fieldStars) st.fieldStars = true, st.fieldTint = false;
@@ -1012,7 +1058,10 @@ int run(const Options& opt) {
         // ---- render ------------------------------------------------------------------
         uint32_t w = window->pixelWidth(), h = window->pixelHeight();
         if (w == 0 || h == 0) continue;
-        if (w != swapchain->width() || h != swapchain->height()) swapchain->resize(w, h);
+        if (w != swapchain->width() || h != swapchain->height()) {
+            if (movie) stopMovie();  // a movie keeps one size
+            swapchain->resize(w, h);
+        }
 
         View view = camera.makeView(w, h, window->contentScale());
         if (frame == 0) renderer.warmUpStarTree(view);  // the first frame shows the stars, not their blobs
@@ -1064,6 +1113,9 @@ int run(const Options& opt) {
             hud.target = camera.current.target;
             hud.speedPcPerSec = camera.speed();
             hud.reticleTravel = reticleTravel;
+            hud.recordingSeconds = movie ? std::chrono::duration<double>(now - movieStart).count() : -1.0;
+            hud.notice = notice;
+            hud.noticeOpacity = float(std::clamp(std::chrono::duration<double>(noticeUntil - now).count() / 0.5, 0.0, 1.0));
             hud.refreshHz = opt.vsync && window->refreshInterval() > 0 ? float(1.0 / window->refreshInterval()) : 0.0f;
             labelLayer.blocked = hudRegions(text, view, hud);
             if (selectedNebula >= 0) labelLayer.blocked.push_back(nebulaDetails.region(text, view, nebulae.all()[size_t(selectedNebula)]));
@@ -1177,6 +1229,9 @@ int run(const Options& opt) {
             lines.flush(c, target);
             ribbon.draw(c, target, view, camera.route(), float(clockSeconds));
             if (ret.opacity > 0) drawReticle(&text, text, view, reticleIn);
+            // Text so far is the sky's (names, credits, grid, reticle): a movie keeps it. What
+            // follows (selection brackets, panels, scope, status) is the interface: it does not.
+            const size_t interfaceText = text.mark();
             if (selected != kNoStar) {
                 if (ret.opacity <= 0 || length(starPos(selected) - ret.star) > 1e-9)  // the reticle replaces it
                     drawSelectionMarker(text, view, starPos(selected),
@@ -1196,22 +1251,46 @@ int run(const Options& opt) {
             if (camera.scopeOn()) drawScope(&text, text, view, camera.magnification(), nebulae, renderer.settings.nebulae);
             if (heldOn) drawHeld(&text, text, view, *heldOn);
             drawHud(text, view, hud);
-            text.flush(c, target);
+            text.flush(c, target, 0, interfaceText);
+            if (movieTarget) c.copyTexture(target, movieTarget);
+            text.flush(c, target, interfaceText);
         };
 
         auto cmd = device->beginCommandList();
         if (rhi::Texture* backbuffer = swapchain->acquireNextImage()) {
+            platform::MovieWriter::Frame movieFrame;
+            std::shared_ptr<rhi::Texture> movieTexture;
+            // At most 60 frames a second (a faster display's extra frames are skipped), and none
+            // while the encoder is behind.
+            const double movieSeconds = movie ? std::chrono::duration<double>(now - movieStart).count() : 0.0;
+            constexpr double kMovieFrame = 1.0 / 60.0, kSlack = 0.002;
+            if (movie && (movieLastFrame < 0 || movieSeconds - movieLastFrame >= kMovieFrame - kSlack) &&
+                (movieFrame = movie->beginFrame())) {
+                movieTexture = device->createTextureFromSurface(movieFrame.surface, movie->width(), movie->height(),
+                                                                outputFormat);
+                movieLastFrame = movieSeconds;
+            }
+            movieTarget = movieTexture.get();
             draw(*cmd, backbuffer);
+            movieTarget = nullptr;
+            if (movieTexture)
+                cmd->onCompleted([m = movie, movieFrame, movieTexture, t = movieSeconds] { m->endFrame(movieFrame, t); });
             cmd->present(swapchain.get());
         }
         cmd->commit();
 
         bool lastFrame = opt.frames > 0 && frame + 1 >= opt.frames;
         if (in.pressed['p'] || (lastFrame && !opt.screenshotPath.empty())) {
-            std::string path = !opt.screenshotPath.empty() ? opt.screenshotPath
-                                                           : "stellar_" + std::to_string(std::time(nullptr)) + ".png";
-            if (in.pressed['p']) platform::playShutterSound();  // not for scripted --screenshot runs
+            std::string path = opt.screenshotPath;
+            if (path.empty()) {
+                const std::string dir = platform::userFolder(platform::UserFolder::Pictures) + "/";
+                const std::string stem = "Stellar Cartography " + platform::timestampForFileName();
+                path = dir + stem + ".png";
+                for (int k = 2; std::filesystem::exists(path); ++k) path = dir + stem + " " + std::to_string(k) + ".png";
+            }
+            if (in.pressed['p']) platform::playSound(platform::Sound::Shutter);  // not for scripted --screenshot runs
             saveScreenshot(*device, draw, view, outputFormat, path);
+            if (in.pressed['p']) showNotice("Saved " + std::filesystem::path(path).filename().string(), false);
         }
         if (lastFrame) break;
 
@@ -1224,6 +1303,7 @@ int run(const Options& opt) {
             framesSinceTitle = 0;
         }
     }
+    stopMovie();
     device->waitIdle();
     return 0;
 }
