@@ -15,7 +15,7 @@ float smoothstep(float e0, float e1, float x) {
 float srgbToLinear(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
 
 // What a star's visible surface is like, from its temperature, radius and luminosity. Rules of
-// thumb from stellar physics; how they are drawn is in shaders/Surface.metal.
+// thumb from stellar physics; how they are drawn is in shaders/metal/Surface.metal.
 struct SurfaceTraits {
     float logg;            // surface gravity, cgs
     float convective;      // 1 = convective envelope (granulation, spots), 0 = radiative (hot stars)

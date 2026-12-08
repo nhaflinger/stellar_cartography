@@ -73,15 +73,15 @@ if(APPLE)
 
     # ---- Metal shaders -> shaders.metallib next to the executable ------------------------
     set(SHADER_SOURCES
-        ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Stars.metal
-        ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Surface.metal
-        ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Planet.metal
-        ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Ribbon.metal
-        ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Text.metal
-        ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Lines.metal
-        ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Sky.metal
-        ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Nebula.metal
-        ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Post.metal)
+        ${CMAKE_CURRENT_SOURCE_DIR}/shaders/metal/Stars.metal
+        ${CMAKE_CURRENT_SOURCE_DIR}/shaders/metal/Surface.metal
+        ${CMAKE_CURRENT_SOURCE_DIR}/shaders/metal/Planet.metal
+        ${CMAKE_CURRENT_SOURCE_DIR}/shaders/metal/Ribbon.metal
+        ${CMAKE_CURRENT_SOURCE_DIR}/shaders/metal/Text.metal
+        ${CMAKE_CURRENT_SOURCE_DIR}/shaders/metal/Lines.metal
+        ${CMAKE_CURRENT_SOURCE_DIR}/shaders/metal/Sky.metal
+        ${CMAKE_CURRENT_SOURCE_DIR}/shaders/metal/Nebula.metal
+        ${CMAKE_CURRENT_SOURCE_DIR}/shaders/metal/Post.metal)
     set(SHADER_HEADERS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ShaderShared.h)
     set(METALLIB ${CMAKE_CURRENT_BINARY_DIR}/shaders.metallib)
     set(AIR_FILES)

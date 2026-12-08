@@ -1,7 +1,7 @@
 #pragma once
 
 // Draws Solar System bodies as lit spheres once they are more than a pixel or two across
-// (shaders/Planet.metal), cross-fading from their catalogue points. Image maps load in the
+// (shaders/metal/Planet.metal), cross-fading from their catalogue points. Image maps load in the
 // background the first time a body is close enough to show one, and so do shape models: a body
 // with one is drawn as its mesh once loaded (its ellipsoid of half-extents until then). Meshes
 // need a depth target: see needsDepth().
