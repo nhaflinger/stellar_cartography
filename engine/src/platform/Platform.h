@@ -106,8 +106,42 @@ bool writePNG(const std::string& path, uint32_t width, uint32_t height, const ui
 // Safe to call from any thread. Returns false on failure.
 bool loadImage(const std::string& path, uint32_t& width, uint32_t& height, std::vector<uint8_t>& bgra);
 
-// A camera shutter's click (the system's own sound), for a screenshot. Returns at once.
-void playShutterSound();
+// The system's own sounds for a screenshot's shutter and a recording's start and stop. Returns at once.
+enum class Sound { Shutter, RecordStart, RecordStop };
+void playSound(Sound sound);
+
+// The user's folder for saved pictures or movies, with a "Stellar Cartography" folder in it
+// (created if missing): macOS ~/Pictures/Stellar Cartography, ~/Movies/Stellar Cartography.
+enum class UserFolder { Pictures, Movies };
+std::string userFolder(UserFolder folder);
+
+// A local date and time for file names: 2026-12-07 15-31-19.
+std::string timestampForFileName();
+
+// Writes a movie (HEVC, QuickTime .mov) from frames the GPU renders or copies straight into its
+// own buffers, encoded by the hardware as they arrive. Frames carry the time they were shown.
+class MovieWriter {
+public:
+    struct Frame {
+        void* surface = nullptr;  // macOS: IOSurfaceRef to fill (Device::createTextureFromSurface)
+        uint64_t id = 0;
+        explicit operator bool() const { return surface != nullptr; }
+    };
+    // width and height are made even (the encoder's need). nullptr and error set on failure.
+    static std::unique_ptr<MovieWriter> create(const std::string& path, uint32_t width, uint32_t height,
+                                               std::string& error);
+    virtual ~MovieWriter() = default;
+    virtual uint32_t width() const = 0;
+    virtual uint32_t height() const = 0;
+    // A buffer for the next frame; empty when the encoder is behind (skip the frame).
+    virtual Frame beginFrame() = 0;
+    // The frame is filled (call from any thread, once the GPU is done): appended at seconds from
+    // the start, or dropped if seconds is negative or not after the last frame's.
+    virtual void endFrame(const Frame& frame, double seconds) = 0;
+    // Waits for the frames in hand and closes the file. Returns false (and error) on failure.
+    virtual bool finish(std::string& error) = 0;
+    virtual uint64_t framesWritten() const = 0;
+};
 
 // Scope for OS-managed temporaries (Objective-C autorelease pool on macOS; no-op elsewhere).
 class FrameScope {

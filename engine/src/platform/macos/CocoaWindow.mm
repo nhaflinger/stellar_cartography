@@ -502,18 +502,24 @@ std::unique_ptr<Window> Window::create(const WindowDesc& desc) { return std::mak
 
 namespace sc::platform {
 
-void playShutterSound() {
-    // The system's camera shutter, kept alive while it plays (NSSound stops when released).
-    static NSSound* shutter = [] {
-        NSString* dir = @"/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system/";
-        for (NSString* name : @[ @"Shutter.aif", @"Grab.aif" ])
-            if (NSSound* s = [[NSSound alloc] initWithContentsOfFile:[dir stringByAppendingString:name] byReference:YES])
-                return s;
-        return (NSSound*)nil;
-    }();
-    if (!shutter) return;
-    [shutter stop];  // a quick second press restarts the click
-    [shutter play];
+void playSound(Sound sound) {
+    // The system's own sounds, each loaded once and kept alive while it plays (NSSound stops
+    // when released). A quick second press restarts it.
+    static NSString* const dir = @"/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system/";
+    static NSMutableDictionary<NSNumber*, NSSound*>* cache = [NSMutableDictionary dictionary];
+    NSNumber* key = @(int(sound));
+    NSSound* s = cache[key];
+    if (!s) {
+        NSArray<NSString*>* names = sound == Sound::Shutter       ? @[ @"Shutter.aif", @"Grab.aif" ]
+                                    : sound == Sound::RecordStart ? @[ @"begin_record.caf" ]
+                                                                  : @[ @"end_record.caf" ];
+        for (NSString* name in names)
+            if ((s = [[NSSound alloc] initWithContentsOfFile:[dir stringByAppendingString:name] byReference:YES])) break;
+        if (!s) return;
+        cache[key] = s;
+    }
+    [s stop];
+    [s play];
 }
 
 }  // namespace sc::platform

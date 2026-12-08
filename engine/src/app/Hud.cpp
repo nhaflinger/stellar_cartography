@@ -52,7 +52,8 @@ const std::vector<ControlGroup>& controlGroups() {
         {"OTHER",
          {{"H", "Show / hide this help window"},
           {"I", "Status bar"},
-          {"P", "Screenshot"},
+          {"P", "Screenshot (to ~/Pictures/Stellar Cartography)"},
+          {"R", "Record a movie: start / stop (to ~/Movies/Stellar Cartography)"},
           {"Esc", "Scope down / free a held view / deselect / leave full screen / quit"}}},
     };
     return groups;
@@ -129,6 +130,38 @@ ScreenRect drawSpeed(TextRenderer* out, const TextRenderer& text, const View& vi
     out->addText(label, rect.x0 + pad, y, kStatus, false);
     out->addText(value, rect.x0 + pad + text.measure(label), y, kHeading, false);
     return rect;
+}
+
+// Top left: the recording's light and time while a movie records, and a brief note below it.
+ScreenRect drawRecording(TextRenderer* out, const TextRenderer& text, const View& view, const HudState& st) {
+    const FontAtlas& f = text.font();
+    const float s = view.pixelScale;
+    const float pad = 10 * s, x0 = 24 * s, y0 = 20 * s;
+    float y = y0 + pad + f.ascent, x1 = x0;
+    if (st.recordingSeconds >= 0) {
+        const int t = int(st.recordingSeconds);
+        char label[32];
+        std::snprintf(label, sizeof label, "REC  %d:%02d", t / 60, t % 60);
+        const float dot = f.ascent * 0.6f;
+        const float w = pad + dot + 8 * s + text.measure(label) + pad;
+        x1 = x0 + w;
+        if (out) {
+            out->addRect(x0, y0, x1, y + f.descent + pad, {6, 12, 26, 190});
+            // The light blinks once a second, as a camera's does.
+            const uint8_t a = std::fmod(st.recordingSeconds, 1.0) < 0.6 ? 255 : 90;
+            const float cy = y - f.ascent * 0.35f;
+            out->addRect(x0 + pad, cy - dot * 0.5f, x0 + pad + dot, cy + dot * 0.5f, {235, 60, 50, a});
+            out->addText(label, x0 + pad + dot + 8 * s, y, {240, 236, 230, 255}, false);
+        }
+        y += f.descent + pad + 6 * s + f.ascent;
+    }
+    if (!st.notice.empty() && st.noticeOpacity > 0) {
+        const float w = text.measure(st.notice);
+        x1 = std::max(x1, x0 + w);
+        if (out) out->addText(st.notice, x0, y, {kStatus.r, kStatus.g, kStatus.b, uint8_t(kStatus.a * st.noticeOpacity)});
+        y += f.descent;
+    }
+    return x1 > x0 ? ScreenRect{x0, y0, x1, y} : ScreenRect{};
 }
 
 ScreenRect drawStatus(TextRenderer* out, const TextRenderer& text, const View& view, const HudState& st) {
@@ -224,12 +257,14 @@ std::vector<ScreenRect> hudRegions(const TextRenderer& text, const View& view, c
     std::vector<ScreenRect> r;
     if (state.showStatus) r.push_back(drawStatus(nullptr, text, view, state));
     if (state.speedPcPerSec > 0) r.push_back(drawSpeed(nullptr, text, view, state));
+    if (ScreenRect rec = drawRecording(nullptr, text, view, state); rec.x1 > rec.x0) r.push_back(rec);
     return r;
 }
 
 void drawHud(TextRenderer& text, const View& view, const HudState& state) {
     if (state.showStatus) drawStatus(&text, text, view, state);
     if (state.speedPcPerSec > 0) drawSpeed(&text, text, view, state);
+    drawRecording(&text, text, view, state);
 }
 
 }  // namespace sc

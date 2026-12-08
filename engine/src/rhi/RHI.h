@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -98,6 +99,8 @@ public:
     virtual uint32_t width() const = 0;
     virtual uint32_t height() const = 0;
     virtual PixelFormat format() const = 0;
+    // Whether its images may be copied from (copyTexture); off by default, which is faster.
+    virtual void setCopyable(bool copyable) = 0;
 };
 
 struct ClearColor { float r = 0, g = 0, b = 0, a = 1; };
@@ -127,6 +130,10 @@ public:
                              size_t indexOffset = 0) = 0;
     // Fills a mipmapped texture's smaller levels from its first (outside a render pass).
     virtual void generateMipmaps(Texture* texture) = 0;
+    // Copies dst's size from src's top-left corner (outside a render pass; same pixel format).
+    virtual void copyTexture(Texture* src, Texture* dst) = 0;
+    // Runs fn on a GPU-completion thread once this command list's work is done (call before commit).
+    virtual void onCompleted(std::function<void()> fn) = 0;
     virtual void present(Swapchain* swapchain) = 0;  // present the image last acquired from it
     virtual void commit() = 0;
     virtual void waitUntilCompleted() = 0;
@@ -144,6 +151,10 @@ public:
     virtual std::unique_ptr<Texture> createTexture(const TextureDesc& desc) = 0;
     virtual std::unique_ptr<RenderPipeline> createRenderPipeline(const RenderPipelineDesc& desc) = 0;
     virtual std::unique_ptr<Swapchain> createSwapchain(const SwapchainDesc& desc) = 0;
+    // A texture over memory the OS shares between APIs (macOS: an IOSurfaceRef, such as a video
+    // frame buffer's), to render or copy into. Throws on failure.
+    virtual std::unique_ptr<Texture> createTextureFromSurface(void* surface, uint32_t width, uint32_t height,
+                                                              PixelFormat format) = 0;
 
     // Blocks until a frame slot is free (bounded frames in flight), then opens a command list.
     virtual std::unique_ptr<CommandList> beginCommandList() = 0;
