@@ -768,12 +768,13 @@ int run(const Options& opt) {
     FrameClock frameClock;
     int framesSinceTitle = 0;
 
-    // Movie recording (R): frames copied on the GPU into the writer's buffers, without the panels.
+    // Movie recording (R; Shift+R with the panels): frames copied on the GPU into the writer's buffers.
     std::shared_ptr<platform::MovieWriter> movie;
     std::string movieName;
     Clock::time_point movieStart;
     double movieLastFrame = -1.0;         // seconds into the movie of the last frame taken
     rhi::Texture* movieTarget = nullptr;  // set while drawing a frame the movie takes
+    bool movieOverlays = false;           // Shift+R: the movie takes the panels and status too
     std::string notice;                   // a brief note on screen: a file saved, or why not
     Clock::time_point noticeUntil;
     auto showNotice = [&](std::string s, bool print = true) {
@@ -793,7 +794,7 @@ int run(const Options& opt) {
         if (ok) showNotice("Saved " + movieName + " (" + std::to_string(frames) + " frames)");
         else showNotice("The movie was not saved: " + err);
     };
-    auto startMovie = [&] {
+    auto startMovie = [&](bool overlays) {
         movieName = "Stellar Cartography " + platform::timestampForFileName() + ".mov";
         std::string err;
         auto w = platform::MovieWriter::create(platform::userFolder(platform::UserFolder::Movies) + "/" + movieName,
@@ -805,6 +806,7 @@ int run(const Options& opt) {
         movie = std::move(w);
         movieStart = Clock::now();
         movieLastFrame = -1.0;
+        movieOverlays = overlays;
         swapchain->setCopyable(true);
         platform::playSound(platform::Sound::RecordStart);
     };
@@ -893,7 +895,7 @@ int run(const Options& opt) {
         if (in.pressed['x']) autoGainOn = !autoGainOn;
         if (in.pressed['r']) {
             if (movie) stopMovie();
-            else startMovie();
+            else startMovie(in.shift);
         }
         if (in.pressed['k'] && renderer.fieldStarCount() > 0) {  // Gaia's points: on -> tinted -> off
             auto& st = renderer.settings;
@@ -1113,6 +1115,7 @@ int run(const Options& opt) {
             hud.target = camera.current.target;
             hud.speedPcPerSec = camera.speed();
             hud.reticleTravel = reticleTravel;
+            hud.recordingOverlays = movieOverlays;
             hud.recordingSeconds = movie ? std::chrono::duration<double>(now - movieStart).count() : -1.0;
             hud.notice = notice;
             hud.noticeOpacity = float(std::clamp(std::chrono::duration<double>(noticeUntil - now).count() / 0.5, 0.0, 1.0));
@@ -1251,9 +1254,13 @@ int run(const Options& opt) {
             if (camera.scopeOn()) drawScope(&text, text, view, camera.magnification(), nebulae, renderer.settings.nebulae);
             if (heldOn) drawHeld(&text, text, view, *heldOn);
             drawHud(text, view, hud);
-            text.flush(c, target, 0, interfaceText);
+            const size_t recordingText = text.mark();  // REC and its note: never in a movie
+            drawRecordingIndicator(text, view, hud);
+            // The movie takes the frame at the cut: after the sky's text (R), or after the panels too (Shift+R).
+            const size_t cut = movieOverlays ? recordingText : interfaceText;
+            text.flush(c, target, 0, cut);
             if (movieTarget) c.copyTexture(target, movieTarget);
-            text.flush(c, target, interfaceText);
+            text.flush(c, target, cut);
         };
 
         auto cmd = device->beginCommandList();

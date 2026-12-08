@@ -53,7 +53,8 @@ const std::vector<ControlGroup>& controlGroups() {
          {{"H", "Show / hide this help window"},
           {"I", "Status bar"},
           {"P", "Screenshot (to ~/Pictures/Stellar Cartography)"},
-          {"R", "Record a movie: start / stop (to ~/Movies/Stellar Cartography)"},
+          {"R", "Record a movie of the sky: start / stop (to ~/Movies/Stellar Cartography)"},
+          {"Shift+R", "Record a movie with the panels and status: start / stop"},
           {"Esc", "Scope down / free a held view / deselect / leave full screen / quit"}}},
     };
     return groups;
@@ -140,8 +141,8 @@ ScreenRect drawRecording(TextRenderer* out, const TextRenderer& text, const View
     float y = y0 + pad + f.ascent, x1 = x0;
     if (st.recordingSeconds >= 0) {
         const int t = int(st.recordingSeconds);
-        char label[32];
-        std::snprintf(label, sizeof label, "REC  %d:%02d", t / 60, t % 60);
+        char label[48];
+        std::snprintf(label, sizeof label, "REC  %d:%02d%s", t / 60, t % 60, st.recordingOverlays ? "  with panels" : "");
         const float dot = f.ascent * 0.6f;
         const float w = pad + dot + 8 * s + text.measure(label) + pad;
         x1 = x0 + w;
@@ -264,6 +265,9 @@ std::vector<ScreenRect> hudRegions(const TextRenderer& text, const View& view, c
 void drawHud(TextRenderer& text, const View& view, const HudState& state) {
     if (state.showStatus) drawStatus(&text, text, view, state);
     if (state.speedPcPerSec > 0) drawSpeed(&text, text, view, state);
+}
+
+void drawRecordingIndicator(TextRenderer& text, const View& view, const HudState& state) {
     drawRecording(&text, text, view, state);
 }
 
