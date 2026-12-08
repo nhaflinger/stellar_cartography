@@ -17,6 +17,8 @@
 
 #include "app/Hud.h"
 #include "app/Reticle.h"
+#include "app/BlackHoleDetails.h"
+#include "app/BlackHoleSystems.h"
 #include "app/BodyDetails.h"
 #include "app/NebulaDetails.h"
 #include "app/SolarBodies.h"
@@ -24,6 +26,7 @@
 #include "app/SystemPanel.h"
 #include "app/StarSearch.h"
 #include "core/FrameClock.h"
+#include "data/BlackHoles.h"
 #include "data/ExoPlanets.h"
 #include "data/Labels.h"
 #include "data/StarCatalog.h"
@@ -35,6 +38,7 @@
 #include "platform/Platform.h"
 #include "render/Camera.h"
 #include "render/GridLayer.h"
+#include "render/BlackHoleLens.h"
 #include "render/LabelLayer.h"
 #include "render/PlanetRenderer.h"
 #include "render/FlightRibbon.h"
@@ -160,6 +164,30 @@ std::vector<uint32_t> companionsOf(const data::StarCatalog& cat, uint32_t i) {
 }
 
 // Close-approach distance for flying to a star: a few stellar radii out.
+// A black hole's lens pass: its size, and its accretion flow's shape, heat and brightness.
+LensTarget lensTargetFor(const data::BlackHole& h, const DVec3& position) {
+    LensTarget t;
+    t.position = position;
+    t.rsPc = h.schwarzschildPc();
+    t.discNormal = h.orbitNormal();
+    // A disc is drawn out to a thousand Schwarzschild radii at most: beyond, it is too cool to see.
+    const double outerRs = std::isfinite(h.discOuterAu) ? std::min(h.discOuterAu * data::kAuPc / t.rsPc, 1000.0) : 0.0;
+    switch (h.disc) {
+        case data::Disc::None: break;
+        case data::Disc::Active:  // fed hard: inner disc at about 10 million K (X-rays)
+            t.discKind = SC_LENS_DISC_THIN, t.discOuterRs = float(outerRs), t.discTemp = 1.0e7f, t.discRadiance = 60.0f;
+            break;
+        case data::Disc::Quiet:  // between outbursts: cool and dim
+            t.discKind = SC_LENS_DISC_THIN, t.discOuterRs = float(outerRs), t.discTemp = 3.0e4f, t.discRadiance = 20.0f;
+            break;
+        case data::Disc::Faint:  // Sgr A*: a thin hot glow, about ten Schwarzschild radii across
+            t.discKind = SC_LENS_DISC_GLOW, t.discOuterRs = 8.0f, t.discTemp = 6000.0f, t.discRadiance = 0.05f;
+            break;
+    }
+    if (t.discKind == SC_LENS_DISC_THIN && !(t.discOuterRs > t.discInnerRs)) t.discKind = SC_LENS_DISC_NONE;
+    return t;
+}
+
 double approachDistance(const data::StarCatalog& cat, uint32_t i) {
     double r = i < cat.physics.size() ? cat.physics[i].radiusRsun * data::kSolarRadiusPc : 1e-8;
     return 6.0 * r;
@@ -394,7 +422,16 @@ int run(const Options& opt) {
             std::printf("placed %zu exoplanets around their stars\n", exoplanets.size());
         }
     }
-    renderer.setCatalog(catalog, bodies.empty() ? UINT32_MAX : bodies.first());
+    // Black holes (sc-pipeline enrich --only blackholes), and the dormant ones' companion stars,
+    // after the bodies: moving records too (the companions orbit).
+    data::BlackHoles blackHoleData;
+    BlackHoleSystems blackHoles;
+    if (blackHoleData.load(buildDir)) {
+        blackHoles.attach(blackHoleData, catalog, starInfo, data::kJ2000Jd + startDays);
+        std::printf("loaded %zu black holes\n", blackHoleData.all().size());
+    }
+    const uint32_t movingFirst = !bodies.empty() ? bodies.first() : !blackHoles.empty() ? blackHoles.first() : UINT32_MAX;
+    renderer.setCatalog(catalog, movingFirst);
     data::Nebulae nebulae;  // outlives the renderer's use of it
     if (nebulae.load(buildDir)) {
         renderer.setNebulae(nebulae, buildDir);
@@ -439,10 +476,22 @@ int run(const Options& opt) {
         std::fprintf(stderr, "warning: no labels (%s)\n", e.what());
     }
     for (auto& l : bodies.labels()) labels.push_back(std::move(l));
+    for (uint32_t k = 0; k < blackHoles.count(); ++k) {
+        const uint32_t i = blackHoles.first() + k;
+        data::StarLabel l;
+        l.index = i;
+        if (blackHoles.isHole(i)) l.name = starInfo[i].name;  // named wherever in view
+        l.designation = starInfo[i].designation;
+        l.spectralType = starInfo[i].spectralType;
+        l.distPc = float(blackHoles.hole(blackHoles.holeOf(i)).distPc);
+        labels.push_back(std::move(l));
+    }
     LabelLayer labelLayer(catalog, std::move(labels));
     std::printf("loaded %zu labels\n", labelLayer.labelCount());
     StarDetailsPanel details(catalog);
     BodyDetailsPanel bodyDetails;
+    BlackHoleDetailsPanel holeDetails;
+    LensTarget lensTarget;  // this frame's (the renderer keeps a pointer)
     NebulaDetailsPanel nebulaDetails;
     SystemPanel systemPanel;
     auto codepoints = labelLayer.codepoints();
@@ -527,18 +576,23 @@ int run(const Options& opt) {
     std::vector<uint32_t> companions;
     auto starPos = [&](uint32_t i) {
         if (bodies.isBody(i)) return bodies.positionPc(i);
+        if (blackHoles.owns(i)) return blackHoles.positionPc(i);
         const auto& s = catalog.stars[i];
         return DVec3(double(s.x), double(s.y), double(s.z));
     };
     if (!opt.select.empty()) {
         selected = findStar(starInfo, opt.select);
+        for (size_t k = 0; k < blackHoles.all().size(); ++k)  // a black hole before a star of its name (Cygnus X-1)
+            if (blackHoles.hole(int(k)).name == opt.select) selected = blackHoles.recordOf(int(k));
         if (selected == kNoStar) selectedNebula = findNebula(nebulae, opt.select);
         if (selected == kNoStar && selectedNebula < 0) std::fprintf(stderr, "no star or nebula called '%s'\n", opt.select.c_str());
         else if (opt.gotoSelected && selected != kNoStar) {  // a nebula: use C (--keys C@N)
             camera.goal.target = starPos(selected);
-            camera.goal.distance = opt.zoom > 0 ? opt.zoom : approachDistance(catalog, selected);
+            camera.goal.distance = opt.zoom > 0                     ? opt.zoom
+                                   : blackHoles.isHole(selected) ? blackHoles.approachDistancePc(blackHoles.holeOf(selected))
+                                                                 : approachDistance(catalog, selected);
             camera.snap();
-            if (bodies.isBody(selected)) follow = selected;
+            if (bodies.isBody(selected) || blackHoles.owns(selected)) follow = selected;
         }
     }
     // Star browser.
@@ -619,7 +673,25 @@ int run(const Options& opt) {
     double approachStart = 0;  // distance to the star when the reticle approach began
     std::string regionName, regionDetail;  // the approach's first-stage readout
     auto flyToStar = [&](uint32_t i) {
-        follow = bodies.isBody(i) ? i : kNoStar;
+        follow = bodies.isBody(i) || blackHoles.owns(i) ? i : kNoStar;
+        if (blackHoles.isHole(i)) {
+            // A black hole: stop where its lensing (or its disc) fills a fair part of the view.
+            const int h = blackHoles.holeOf(i);
+            const double d = blackHoles.approachDistancePc(h);
+            std::vector<DVec3> members;
+            if (blackHoles.hole(h).hasCompanion()) members.push_back(starPos(i + 1));
+            const double extent = members.empty() ? 0.0 : length(members[0] - starPos(i));
+            approachStart = length(starPos(i) - camera.eye());
+            if (reticleTravel) {
+                lastApproach = i;
+                regionName = blackHoles.hole(h).name + (members.empty() ? " vicinity" : " system");
+                regionDetail = members.empty() ? "" : "black hole and its star";
+                camera.approach(starPos(i), d, extent > 0 ? extent * 1.15 : 0.0);
+            } else {
+                camera.flyTo(starPos(i), d, members, 0.0);
+            }
+            return;
+        }
         if (bodies.isExoplanet(i)) {
             // An exoplanet's system: its star and the star's other planets.
             const data::ExoPlanets& exo = *bodies.exoplanets();
@@ -748,11 +820,14 @@ int run(const Options& opt) {
     };
     auto bodyInput = [&](const View& v) { return BodyDetailsInput{selected, &bodies, v.eye}; };
     auto detailsRegion = [&](const View& v) {
+        if (blackHoles.isHole(selected))
+            return holeDetails.region(text, v, blackHoles.hole(blackHoles.holeOf(selected)), length(starPos(selected) - v.eye));
         return bodies.isBody(selected) ? bodyDetails.region(text, v, bodyInput(v)) : details.region(text, v, detailsInput(v));
     };
     auto systemInput = [&]() {
         SystemPanelInput d;
         d.index = bodies.isExoplanet(selected) ? uint32_t(bodies.body(selected).host) : selected;  // a planet: its star's system
+        if (blackHoles.isHole(selected)) d.index = kNoStar;  // its own panel says it all
         d.catalog = &catalog;
         d.info = &starInfo;
         d.extras = &extras;
@@ -1054,9 +1129,11 @@ int run(const Options& opt) {
             autoGainWeight = std::lerp(autoGainWeight, onNebula ? 0.0f : 1.0f, ease);
         }
         // Place the Solar System on the date; the camera rides along with the body it went to.
-        if (!bodies.empty()) {
+        if (!bodies.empty() || !blackHoles.empty()) {
             const DVec3 before = follow != kNoStar ? starPos(follow) : DVec3{};
-            bodies.update(data::kJ2000Jd + startDays + clockSeconds / 86400.0, camera.eye(), catalog);
+            const double jd = data::kJ2000Jd + startDays + clockSeconds / 86400.0;
+            if (!bodies.empty()) bodies.update(jd, camera.eye(), catalog);
+            blackHoles.update(jd, catalog);
             if (follow != kNoStar) camera.translate(starPos(follow) - before);
         }
         frameDt = dt;
@@ -1072,12 +1149,27 @@ int run(const Options& opt) {
         View view = camera.makeView(w, h, window->contentScale());
         if (frame == 0) renderer.warmUpStarTree(view);  // the first frame shows the stars, not their blobs
         float gain = autoGain(camera.exposureDistance(), autoGainOn) * autoGainWeight;
+        resolved.movingFirst = blackHoles.empty() ? UINT32_MAX : blackHoles.first();
+        resolved.movingPosition = starPos;
         resolved.update(view, catalog, renderer.settings.saturation,
                         StarLightModel{renderer.settings.magReference + gain, renderer.settings.exposure,
                                        renderer.settings.pointSizeMin * view.pixelScale},
                         clockSeconds, startDays + clockSeconds / 86400.0);
         planets.prepare(view, bodies, catalog);  // fades the bodies' points as their disks come in
         renderer.updateMoving(catalog, view.eye, starPos);
+        // The black hole that bends the view most (one at a time): the lens pass.
+        renderer.setLensTarget(nullptr);
+        if (!blackHoles.empty()) {
+            double best = 0;
+            for (size_t k = 0; k < blackHoles.all().size(); ++k) {
+                LensTarget t = lensTargetFor(blackHoles.hole(int(k)), blackHoles.holePc(int(k)));
+                if (!BlackHoleLens::visible(t, view, renderer.lensSettings().minPixels)) continue;
+                const double d = length(t.position - view.eye);
+                const double size = std::max(std::sqrt(2.0 * t.rsPc / d), t.discKind != SC_LENS_DISC_NONE ? t.discOuterRs * t.rsPc / d : 0.0);
+                if (size > best) best = size, lensTarget = t;
+            }
+            if (best > 0) renderer.setLensTarget(&lensTarget);
+        }
         lastView = view;
         lastGain = gain;
         if (frameLog && selected != kNoStar) {
@@ -1179,6 +1271,12 @@ int run(const Options& opt) {
                 // when the camera passes it (it is otherwise as bright as Sirius at close range).
                 if (companionsFor != selected) {
                     companions = bodies.isBody(selected) ? std::vector<uint32_t>{} : companionsOf(catalog, selected);
+                    if (blackHoles.owns(selected)) {  // a black hole and its star
+                        companions.clear();
+                        const uint32_t hr = blackHoles.recordOf(blackHoles.holeOf(selected));
+                        for (uint32_t j = hr; j < blackHoles.first() + blackHoles.count() && blackHoles.holeOf(j) == blackHoles.holeOf(selected); ++j)
+                            if (j != selected) companions.push_back(j);
+                    }
                     companionsFor = selected;
                 }
                 labelCompanions(companions, selected);
@@ -1205,6 +1303,8 @@ int run(const Options& opt) {
             labelLayer.resolved = &resolved;
             labelLayer.planets = &planets;
             labelLayer.bodies = &bodies;
+            labelLayer.movingFirst = blackHoles.empty() ? UINT32_MAX : blackHoles.first();
+            labelLayer.movingPosition = starPos;
             labelLayer.frameSeconds = frameDt;
             labelLayer.layout(view, renderer.settings, gain, text);
             nebulaNames.clear();
@@ -1243,7 +1343,9 @@ int run(const Options& opt) {
                 if (ret.opacity <= 0 || length(starPos(selected) - ret.star) > 1e-9)  // the reticle replaces it
                     drawSelectionMarker(text, view, starPos(selected),
                                     std::max({resolved.diskPixels(selected), planets.diskPixels(selected), 3.0f * view.pixelScale}));
-                if (bodies.isBody(selected)) bodyDetails.draw(text, view, bodyInput(view));
+                if (blackHoles.isHole(selected))
+                    holeDetails.draw(text, view, blackHoles.hole(blackHoles.holeOf(selected)), length(starPos(selected) - view.eye));
+                else if (bodies.isBody(selected)) bodyDetails.draw(text, view, bodyInput(view));
                 else details.draw(text, view, detailsInput(view));
                 systemPanel.draw(text, view, systemInput());
             }

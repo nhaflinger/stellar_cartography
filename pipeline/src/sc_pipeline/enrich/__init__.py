@@ -12,6 +12,8 @@ Writes, next to stars.scst (row keys are record indices in stars.scst; spec in d
                      models in shapes/
   nebulae.tsv        the sky's named nebulae and nearby galaxies as image cards (stars removed), with
                      textures/neb_*.png; dark clouds as names, places and descriptions
+  black_holes.tsv    black holes: Gaia DR4's dormant ones with their companions' orbits, X-ray
+                     binaries with measured masses (BlackCAT, Cygnus X-1) and Sagittarius A*
   gaia_stars.scst    Gaia DR3's stars to G = 12 that the catalogue lacks, as points (stars.scst's
                      record format)
   sky_dome.scsk      the sky dome: Gaia DR3's stars fainter than every star drawn as a point,
@@ -19,7 +21,7 @@ Writes, next to stars.scst (row keys are record indices in stars.scst; spec in d
 and records what was done under "enrichment" in manifest.json.
 
 SIMBAD runs first: the other stages match through its cross-identifiers (Gaia DR3, TIC, WDS).
-Downloads are cached in data/raw/{simbad,planets,wds,solar,nebulae,gaia_stars,gaia_sky,halpha}/; --refetch downloads again.
+Downloads are cached in data/raw/{simbad,planets,wds,solar,black_holes,nebulae,gaia_stars,gaia_sky,halpha}/; --refetch downloads again.
 """
 
 import json
@@ -29,11 +31,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from . import doubles, exo_maps, gaia_stars, nebulae, net, planets, simbad, sky, solar
+from . import black_holes, doubles, exo_maps, gaia_stars, nebulae, net, planets, simbad, sky, solar
 from .net import ServiceError
 from .records import load_records
 
-STAGES = ("simbad", "planets", "doubles", "solar", "gaia", "nebulae", "sky")
+STAGES = ("simbad", "planets", "doubles", "solar", "blackholes", "gaia", "nebulae", "sky")
 
 
 def write_tsv(df: pd.DataFrame, path: Path) -> None:
@@ -97,6 +99,12 @@ def run(build_dir: Path, *, refetch: bool = False, only: list[str] | None = None
         write_tsv(ss, build_dir / "solar_system.tsv")
         report["solar"] = stats
 
+    if "blackholes" in stages:
+        print("Black holes")
+        bh, stats = black_holes.build(build_dir, refetch)
+        write_tsv(bh, build_dir / "black_holes.tsv")
+        report["blackholes"] = stats
+
     if "gaia" in stages:
         print("Gaia stars (points)")
         if sim.empty:
@@ -121,7 +129,7 @@ def run(build_dir: Path, *, refetch: bool = False, only: list[str] | None = None
     enr = manifest.get("enrichment", {})
     enr.update({k: v for k, v in report.items()})
     enr["generated_utc"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    enr["attribution"] = [simbad.ATTRIBUTION, *planets.ATTRIBUTION, doubles.ATTRIBUTION, *solar.ATTRIBUTION, nebulae.ATTRIBUTION, gaia_stars.ATTRIBUTION, sky.ATTRIBUTION]
+    enr["attribution"] = [simbad.ATTRIBUTION, *planets.ATTRIBUTION, doubles.ATTRIBUTION, *solar.ATTRIBUTION, black_holes.ATTRIBUTION, nebulae.ATTRIBUTION, gaia_stars.ATTRIBUTION, sky.ATTRIBUTION]
     manifest["enrichment"] = enr
     manifest_path.write_text(json.dumps(manifest, indent=2, default=_json_default))
     return report

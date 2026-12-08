@@ -31,7 +31,8 @@ uint32_t pickStar(const View& view, const data::StarCatalog& cat, const StarRend
     double bestScore = 0;
     for (uint32_t i = 0; i < cat.stars.size(); ++i) {
         const auto& s = cat.stars[i];
-        if (s.absMag > 90.0f) continue;  // hidden
+        const bool hole = s.flags & data::StarFlag::BlackHole;  // dark, but named and pickable
+        if (s.absMag > 90.0f && !hole) continue;  // hidden
         DVec3 rel = position(i) - view.eye;
         Vec4 c = view.viewProj * Vec4{float(rel.x), float(rel.y), float(rel.z), 1.0f};
         if (c.w <= 0) continue;
@@ -39,7 +40,7 @@ uint32_t pickStar(const View& view, const data::StarCatalog& cat, const StarRend
         float dx = sx - px, dy = sy - py;
         float d2 = dx * dx + dy * dy;
         if (d2 > maxReach * maxReach) continue;  // cheap reject before photometry
-        float flux = starFlux(s.absMag, float(length(rel)), magRef, st.exposure);
+        float flux = hole ? 0.2f : starFlux(s.absMag, float(length(rel)), magRef, st.exposure);
         if (flux < st.fluxCutoff) continue;  // not drawn, so not clickable
         float radius = 0.5f * starPointSize(flux, st.pointSizeMin, st.pointSizeMax) * view.pixelScale;
         float rr = std::max(reach, radius + 4.0f * view.pixelScale);

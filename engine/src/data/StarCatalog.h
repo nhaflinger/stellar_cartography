@@ -23,6 +23,7 @@ constexpr uint8_t EstimatedColor = 1 << 3;
 constexpr uint8_t Variable = 1 << 4;
 constexpr uint8_t Multiple = 1 << 5;
 constexpr uint8_t Body = 1 << 6;  // engine only: a Solar System body appended after the stars (app/SolarBodies)
+constexpr uint8_t BlackHole = 1 << 7;  // engine only: a black hole (app/BlackHoleSystems): dark, always named
 }  // namespace StarFlag
 
 // One SCPH v1 record (stars.phys): estimated physical parameters, same order as stars.

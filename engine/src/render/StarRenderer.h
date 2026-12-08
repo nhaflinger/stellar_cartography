@@ -9,6 +9,7 @@
 #include "data/Nebulae.h"
 #include "data/SkyDome.h"
 #include "data/StarCatalog.h"
+#include "render/BlackHoleLens.h"
 #include "render/Bloom.h"
 #include "render/ResolvedStars.h"
 #include "render/StarTreeStream.h"
@@ -122,6 +123,9 @@ public:
     StarRenderSettings settings;
     // Solar System bodies, drawn over the stars in the same pass (may be null).
     const class PlanetRenderer* planets = nullptr;
+    // The black hole whose lensing (and disc) to draw this frame, or null (it must outlive render()).
+    void setLensTarget(const LensTarget* target) { lensTarget_ = target; }
+    BlackHoleLensSettings& lensSettings() { return lens_->settings; }
 
 private:
     void ensureHdrTarget(uint32_t width, uint32_t height);
@@ -146,6 +150,8 @@ private:
     std::unique_ptr<rhi::Texture> granulation_;  // 3D, tileable: convection cells for star surfaces
     size_t surfaceRingIndex_ = 0;
     Bloom bloom_;
+    std::unique_ptr<BlackHoleLens> lens_;
+    const LensTarget* lensTarget_ = nullptr;
     std::unique_ptr<rhi::Buffer> stars_;
     std::array<std::unique_ptr<rhi::Buffer>, 3> movingRing_;  // per frame in flight
     size_t movingRingIndex_ = 0;

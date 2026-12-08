@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 #include "ShaderShared.h"
@@ -40,6 +41,10 @@ public:
     void update(const View& view, const data::StarCatalog& catalog, float saturation, const StarLightModel& lights,
                 double timeSeconds = 0.0, double days = 0.0);
     double days() const { return days_; }
+    // Records from movingFirst on (black holes' companions) are placed by movingPosition: a float
+    // record is several AU out at a kiloparsec, more than their orbits.
+    uint32_t movingFirst = UINT32_MAX;
+    std::function<DVec3(uint32_t)> movingPosition;
 
     const std::vector<SurfaceInstance>& instances() const { return instances_; }
     const StarSuppressList& suppress() const { return suppress_; }
@@ -59,6 +64,9 @@ public:
     std::vector<uint8_t> active;
 
 private:
+    DVec3 positionOf(uint32_t i, const data::StarRecord& s) const {
+        return movingPosition && i >= movingFirst ? movingPosition(i) : DVec3(double(s.x), double(s.y), double(s.z));
+    }
     void addSpotsAndProminences(SurfaceInstance& inst, const Entry& e, double days, float spotLife) const;
 
     std::vector<Entry> entries_;

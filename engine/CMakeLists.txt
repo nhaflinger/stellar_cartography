@@ -12,6 +12,8 @@ set(SC_DEFAULT_DATA "${CMAKE_CURRENT_SOURCE_DIR}/../data/build/hyg41/stars.scst"
     CACHE FILEPATH "Star file loaded when --data is not given")
 
 add_executable(stellar
+    src/app/BlackHoleDetails.cpp
+    src/app/BlackHoleSystems.cpp
     src/app/BodyDetails.cpp
     src/app/NebulaDetails.cpp
     src/app/Hud.cpp
@@ -22,6 +24,7 @@ add_executable(stellar
     src/app/SystemPanel.cpp
     src/app/StarSearch.cpp
     src/app/main.cpp
+    src/data/BlackHoles.cpp
     src/data/Labels.cpp
     src/data/Nebulae.cpp
     src/data/SkyDome.cpp
@@ -31,6 +34,7 @@ add_executable(stellar
     src/data/StarInfo.cpp
     src/data/StarCatalog.cpp
     src/data/StarTree.cpp
+    src/render/BlackHoleLens.cpp
     src/render/Bloom.cpp
     src/render/Camera.cpp
     src/render/GridLayer.cpp
@@ -81,7 +85,8 @@ if(APPLE)
         ${CMAKE_CURRENT_SOURCE_DIR}/shaders/metal/Lines.metal
         ${CMAKE_CURRENT_SOURCE_DIR}/shaders/metal/Sky.metal
         ${CMAKE_CURRENT_SOURCE_DIR}/shaders/metal/Nebula.metal
-        ${CMAKE_CURRENT_SOURCE_DIR}/shaders/metal/Post.metal)
+        ${CMAKE_CURRENT_SOURCE_DIR}/shaders/metal/Post.metal
+        ${CMAKE_CURRENT_SOURCE_DIR}/shaders/metal/Lens.metal)
     set(SHADER_HEADERS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ShaderShared.h)
     set(METALLIB ${CMAKE_CURRENT_BINARY_DIR}/shaders.metallib)
     set(AIR_FILES)

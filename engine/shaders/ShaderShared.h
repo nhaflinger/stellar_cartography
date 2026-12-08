@@ -118,6 +118,27 @@ struct RibbonUniforms {
     float time;             // seconds, animates the chevrons
 };
 
+// A black hole's lensing and its accretion flow (Lens.metal, render/BlackHoleLens): a full-screen
+// pass from the scene's HDR target to another. Lengths in Schwarzschild radii, the hole at the origin.
+#define SC_LENS_DISC_NONE 0.0f
+#define SC_LENS_DISC_THIN 1.0f   // a thin disc in the orbital plane: opaque, thinning at its edge
+#define SC_LENS_DISC_GLOW 2.0f   // an optically thin glow round the hole (Sgr A*)
+struct LensUniforms {
+    sc_float4x4 viewProj;      // camera-relative, as the scene's (directions are projected as points 1 pc out)
+    sc_float4 rayCorner[4];    // world directions through the screen corners: BL, BR, TL, TR
+    sc_float4 eye;             // xyz: the eye relative to the hole (Schwarzschild radii); w: pixels per radian
+    sc_float4 discNormal;      // xyz: the disc's (orbit's) unit normal, along its angular momentum; w: SC_LENS_DISC_*
+    float discInner, discOuter;  // its edges (Schwarzschild radii); the glow's radius in discOuter
+    float discTemp;              // its hottest temperature (K), before Doppler and gravitational shifts
+    float discRadiance;          // HDR radiance of its hottest part, seen at rest
+    float viewportWidth, viewportHeight;  // pixels
+    float marchImpact;           // rays passing closer than this are traced through the hole's field
+    float stepAngle;             // radians per step of the trace
+    float maxSteps;
+    float lutMinLog, lutMaxLog;  // the blackbody colour table: log10 temperature at its ends
+    float _pad0;
+};
+
 struct TonemapUniforms {
     float exposure;
     float bloomStrength;   // 0 = no bloom

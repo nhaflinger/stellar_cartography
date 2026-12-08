@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <unordered_map>
 #include <vector>
 
@@ -41,6 +42,10 @@ public:
     // Solar System bodies: placed at their full-precision positions (a float record can be tens
     // of km out, more than a small moon's size, so its label would jump about as it moves).
     const class SolarBodies* bodies = nullptr;
+    // Other moving records (from movingFirst on, e.g. black holes and their companions): their
+    // full-precision positions, if set.
+    uint32_t movingFirst = UINT32_MAX;
+    std::function<DVec3(uint32_t)> movingPosition;
     double frameSeconds = 1.0 / 60.0;                // set each frame: drives the fades
     double fadeSeconds = 0.3;
 
