@@ -30,6 +30,7 @@ public:
                                 // glow sizes now come from bloom
     float falloff = 0.5f;       // weight of each coarser level relative to the finer one
     float threshold = 0.0f;     // HDR luminance below which nothing glows
+    float pixelScale = 2.0f;    // pixels per point (Linux: level 0's size follows it, see ensureLevels)
 
 private:
     void ensureLevels(uint32_t width, uint32_t height);
@@ -38,6 +39,7 @@ private:
     std::unique_ptr<rhi::RenderPipeline> down_, up_;
     std::vector<std::unique_ptr<rhi::Texture>> levels_;
     uint32_t width_ = 0, height_ = 0;
+    uint32_t divisor_ = 0;  // level 0 = the HDR size / this
 };
 
 }  // namespace sc

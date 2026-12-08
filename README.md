@@ -4,7 +4,7 @@ A real-time 3D star map in the spirit of the stellar cartography room from *Star
 
 The project has two parts:
 - **`pipeline/`** (Python): fetches star catalogs and turns them into engine-ready data. Hipparcos/HYG and Gaia DR3 work now; Gaia DR4's two billion stars are built into a star tree that the engine will stream.
-- **Engine** (C++): Metal first, with an abstract backend so Vulkan/CUDA can be added. Projecting it onto the walls of a room is planned, not yet built.
+- **Engine** (C++): runs on macOS (Metal) and Linux (Vulkan), behind one abstract GPU backend. Projecting it onto the walls of a room is planned, not yet built.
 
 ## Pipeline quick start
 
@@ -54,6 +54,22 @@ cmake -S . -B build -G Ninja && cmake --build build
 ./build/stellar --help               # options; press H in the window for controls
 ```
 
+## Engine quick start (Linux)
+
+The same engine, drawn with Vulkan in an X11 window (GLFW), with GTK3 help and find windows. It needs a Vulkan 1.3 GPU with push descriptors and robustness2 (any recent NVIDIA, AMD or Intel driver). On Ubuntu 22.04:
+
+```sh
+sudo apt install cmake ninja-build g++ libvulkan-dev glslang-tools vulkan-validationlayers \
+                 libglfw3-dev libgtk-3-dev libfreetype-dev libfontconfig-dev libpng-dev libjpeg-dev
+cd engine
+cmake -S . -B build -G Ninja && cmake --build build
+./build/stellar
+```
+
+The Vulkan shaders in `shaders/vulkan/` are GLSL ports of the Metal shaders, one file per entry point; a change to a `.metal` shader needs the same change there. `SC_VK_VALIDATION=1` turns on the Vulkan validation layer, and `SC_GPU=name` picks a GPU by name. Screenshots go to `~/Pictures/Stellar Cartography`. Movie recording (R) is not available on Linux yet.
+
+The Linux build tones down the auto-gain (the brightening as the camera pulls back) under `#if defined(__linux__)`: it lifts the catalogue stars half as much (at most 2.5 magnitudes) and leaves Gaia's field stars alone, so views 2 and 3 do not wash out in bloom. On a display at 1 pixel per point it also starts the bloom at full resolution, so glows are as wide on screen as at the Mac's 2 pixels per point (`src/render/Bloom.cpp`). The Mac keeps its tuning.
+
 Selecting a star (click, or `/` to search) shows its details on the right: SIMBAD's identifiers, spectroscopy, radial velocity and HR position. When the enrichment files are in the build, a system panel on the left shows the star's companions and planets, with an orbit diagram and the habitable zone. The Sun's own planets are built in.
 
 C or a double-click travels to the selected star. There are two travel styles, and T switches between them:
@@ -73,11 +89,11 @@ The Sun's planets, dwarf planets, minor bodies and moons sit at their real posit
 
 Exoplanets are drawn around their stars the same way once the camera is near the star (about 10,000 AU), and can be searched, selected and travelled to. Their sizes, orbit sizes, eccentricities and periods are real, and transiting planets' orbits are seen edge-on from Earth. Where each planet is on its orbit and how the orbit is turned around our line of sight are not known, so they are fixed illustrative choices; the planets then move at their real periods. Their surfaces are illustrative maps for their kind of world (lava world, temperate super-Earth, ice giant, hot Jupiter, ...), labelled as such in the panel.
 
-Screenshots and movies: P saves a screenshot, with a shutter click, to `~/Pictures/Stellar Cartography/`. R starts and stops a movie, saved to `~/Movies/Stellar Cartography/` as HEVC (`.mov`) at the window's full resolution and up to 60 frames a second, in real time; a blinking REC timer shows while it records. The movie shows the sky with its names, credits, grid and reticle, but not the panels, selection brackets or status bar; Shift+R records one with them too (only the REC timer is left out). Frames are copied on the GPU into the encoder's buffers and encoded by the hardware (about 0.4 ms a frame); a movie stops if the window changes size. `--screenshot FILE.png` still writes where it is told.
+Screenshots and movies: P saves a screenshot, with a shutter click, to `~/Pictures/Stellar Cartography/`. On macOS, R starts and stops a movie, saved to `~/Movies/Stellar Cartography/` as HEVC (`.mov`) at the window's full resolution and up to 60 frames a second, in real time; a blinking REC timer shows while it records. The movie shows the sky with its names, credits, grid and reticle, but not the panels, selection brackets or status bar; Shift+R records one with them too (only the REC timer is left out). Frames are copied on the GPU into the encoder's buffers and encoded by the hardware (about 0.4 ms a frame); a movie stops if the window changes size. `--screenshot FILE.png` still writes where it is told.
 
-GPU timing: `SC_FRAME_LOG=1` prints each frame's GPU time (`gpu_ms`). `engine/tools/gpu_profile.py -- --view sun --frames 1000` records an Instruments Metal System Trace and prints the GPU time of each render pass. Add `--binary` to profile another build. It needs Xcode. Apple GPUs change clock speed with load, so compare builds over alternating runs rather than single runs.
+GPU timing: `SC_FRAME_LOG=1` prints each frame's GPU time (`gpu_ms`) on both platforms. On macOS, `engine/tools/gpu_profile.py -- --view sun --frames 1000` records an Instruments Metal System Trace and prints the GPU time of each render pass. Add `--binary` to profile another build. It needs Xcode. Apple GPUs change clock speed with load, so compare builds over alternating runs rather than single runs.
 
-Layout: `src/rhi/` holds the GPU abstraction (Metal backend in `rhi/metal/`). `src/platform/` holds the window and input (Cocoa in `platform/macos/`). `src/render/` holds the camera and star renderer, and `shaders/` holds the Metal shaders. Only `rhi/metal/` and `platform/macos/` are macOS-specific.
+Layout: `src/rhi/` holds the GPU abstraction (Metal backend in `rhi/metal/`, Vulkan in `rhi/vulkan/`). `src/platform/` holds the window and input (Cocoa in `platform/macos/`, GLFW and GTK in `platform/linux/`). `src/render/` holds the camera and star renderer, and `shaders/` holds the Metal shaders (their Vulkan ports in `shaders/vulkan/`). Those directories hold the platform-specific code, apart from the Linux-only tuning in `src/app/main.cpp`, `src/render/StarRenderer.cpp` and `src/render/Bloom.cpp`.
 
 Data goes under `data/`. Set `SC_DATA_DIR` to put it somewhere else, such as an external drive. The output format is specified in [docs/data-format.md](docs/data-format.md).
 

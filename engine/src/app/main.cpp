@@ -308,7 +308,14 @@ std::vector<std::pair<ScreenRect, int>> drawNebulaLabels(TextRenderer& text, con
 // Brighten faint stars as the camera pulls back, so large regions stay readable.
 float autoGain(double distance, bool enabled) {
     if (!enabled) return 0.0f;
-    return std::min(0.45f * 5.0f * float(std::log10(std::max(distance, 10.0) / 10.0)), 5.0f);
+#if defined(__linux__)
+    // Linux: half the lift (at most 2.5 magnitudes). At full strength the zoomed-out views (2, 3)
+    // drown in bloom here; the Mac keeps its tuning.
+    constexpr float kRate = 0.5f * 0.45f * 5.0f, kMax = 2.5f;
+#else
+    constexpr float kRate = 0.45f * 5.0f, kMax = 5.0f;
+#endif
+    return std::min(kRate * float(std::log10(std::max(distance, 10.0) / 10.0)), kMax);
 }
 
 using DrawFn = std::function<void(rhi::CommandList&, rhi::Texture*)>;
@@ -336,9 +343,11 @@ int run(const Options& opt) {
     std::printf("loaded %zu stars from %s\n", catalog.stars.size(), opt.dataPath.c_str());
 
     auto window = platform::Window::create({.fullscreen = opt.fullscreen});
-    auto device = rhi::createDevice(rhi::Backend::Metal);
+    auto device = rhi::createDevice(rhi::defaultBackend());
     std::printf("GPU: %s\n", device->name().c_str());
-    device->loadShaderLibrary(platform::executableDirectory() + "/shaders.metallib");
+    // Metal: one library; Vulkan: a directory of SPIR-V shaders, one per entry point.
+    device->loadShaderLibrary(platform::executableDirectory() +
+                              (device->backend() == rhi::Backend::Metal ? "/shaders.metallib" : "/shaders"));
 
     const auto outputFormat = rhi::PixelFormat::BGRA8Unorm_sRGB;
     auto swapchain = device->createSwapchain({.nativeSurface = window->nativeSurface(),
