@@ -5,7 +5,7 @@
 // Vulkan external-memory interop.
 //
 // Shaders are referenced by entry-point name; each backend loads its own compiled library
-// (Metal: shaders.metallib from shaders/*.metal; Vulkan: a directory of <entry>.spv files from
+// (Metal: shaders.metallib from shaders/metal/*.metal; Vulkan: a directory of <entry>.spv files from
 // the GLSL ports in shaders/vulkan/).
 
 #include <cstddef>

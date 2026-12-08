@@ -66,7 +66,7 @@ cmake -S . -B build -G Ninja && cmake --build build
 ./build/stellar
 ```
 
-The Vulkan shaders in `shaders/vulkan/` are GLSL ports of the Metal shaders, one file per entry point; a change to a `.metal` shader needs the same change there. `SC_VK_VALIDATION=1` turns on the Vulkan validation layer, and `SC_GPU=name` picks a GPU by name. Screenshots go to `~/Pictures/Stellar Cartography`. Movie recording (R) is not available on Linux yet.
+The Vulkan shaders in `shaders/vulkan/` are GLSL ports of the Metal shaders in `shaders/metal/`, one file per entry point; a change to a `.metal` shader needs the same change there. `SC_VK_VALIDATION=1` turns on the Vulkan validation layer, and `SC_GPU=name` picks a GPU by name. Screenshots go to `~/Pictures/Stellar Cartography`. Movie recording (R) is not available on Linux yet.
 
 The Linux build tones down the auto-gain (the brightening as the camera pulls back) under `#if defined(__linux__)`: it lifts the catalogue stars half as much (at most 2.5 magnitudes) and leaves Gaia's field stars alone, so views 2 and 3 do not wash out in bloom. On a display at 1 pixel per point it also starts the bloom at full resolution, so glows are as wide on screen as at the Mac's 2 pixels per point (`src/render/Bloom.cpp`). The Mac keeps its tuning.
 
@@ -93,7 +93,7 @@ Screenshots and movies: P saves a screenshot, with a shutter click, to `~/Pictur
 
 GPU timing: `SC_FRAME_LOG=1` prints each frame's GPU time (`gpu_ms`) on both platforms. On macOS, `engine/tools/gpu_profile.py -- --view sun --frames 1000` records an Instruments Metal System Trace and prints the GPU time of each render pass. Add `--binary` to profile another build. It needs Xcode. Apple GPUs change clock speed with load, so compare builds over alternating runs rather than single runs.
 
-Layout: `src/rhi/` holds the GPU abstraction (Metal backend in `rhi/metal/`, Vulkan in `rhi/vulkan/`). `src/platform/` holds the window and input (Cocoa in `platform/macos/`, GLFW and GTK in `platform/linux/`). `src/render/` holds the camera and star renderer, and `shaders/` holds the Metal shaders (their Vulkan ports in `shaders/vulkan/`). Those directories hold the platform-specific code, apart from the Linux-only tuning in `src/app/main.cpp`, `src/render/StarRenderer.cpp` and `src/render/Bloom.cpp`.
+Layout: `src/rhi/` holds the GPU abstraction (Metal backend in `rhi/metal/`, Vulkan in `rhi/vulkan/`). `src/platform/` holds the window and input (Cocoa in `platform/macos/`, GLFW and GTK in `platform/linux/`). `src/render/` holds the camera and star renderer, and `shaders/` holds the shaders: Metal in `shaders/metal/`, their Vulkan ports in `shaders/vulkan/`, and `ShaderShared.h`, the structs both share with the C++. Those directories hold the platform-specific code, apart from the Linux-only tuning in `src/app/main.cpp`, `src/render/StarRenderer.cpp` and `src/render/Bloom.cpp`.
 
 Data goes under `data/`. Set `SC_DATA_DIR` to put it somewhere else, such as an external drive. The output format is specified in [docs/data-format.md](docs/data-format.md).
 

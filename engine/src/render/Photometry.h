@@ -1,6 +1,6 @@
 #pragma once
 
-// CPU mirror of the brightness model in shaders/Stars.metal (starVertex). Keep them in sync.
+// CPU mirror of the brightness model in shaders/metal/Stars.metal (starVertex). Keep them in sync.
 
 #include <algorithm>
 #include <cmath>
