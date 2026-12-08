@@ -157,6 +157,7 @@ def cached(path: Path, fetch: Callable[[], bytes], refetch: bool = False) -> Pat
     t0 = time.time()
     data = fetch()
     tmp = path.with_suffix(path.suffix + ".part")
+    path.parent.mkdir(parents=True, exist_ok=True)
     tmp.write_bytes(data)
     tmp.replace(path)
     print(f"  {path.name}: {len(data) / 1e6:.1f} MB in {time.time() - t0:.0f} s")

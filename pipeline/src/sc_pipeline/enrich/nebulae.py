@@ -502,7 +502,9 @@ def gaia_stars(nid: str, ra: float, dec: float, radius_deg: float, refetch: bool
     # G < 18 within half a degree; a wider field goes less deep, so that the count, which grows
     # about 0.35 dex a magnitude, stays near the same.
     g_lim = 18.0 - max(0.0, 2.0 * math.log10(radius_deg / 0.5)) / 0.35
-    q = ("SELECT ra, dec, phot_g_mean_mag AS g FROM gaiadr3.gaia_source WHERE "
+    # gaia_source_lite: the same rows with fewer columns. On the full table ESA's archive aborts
+    # crowded Galactic-plane fields (Carina) at its 60 s limit; the lite table answers in seconds.
+    q = ("SELECT ra, dec, phot_g_mean_mag AS g FROM gaiadr3.gaia_source_lite WHERE "
          f"1 = CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', {ra:.6f}, {dec:.6f}, {radius_deg:.5f})) "
          f"AND phot_g_mean_mag < {g_lim:.2f}")
     path = net.raw_dir("nebulae") / f"gaia_{nid}.csv"
