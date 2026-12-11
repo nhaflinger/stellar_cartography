@@ -21,7 +21,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import graycode
+from . import graycode, phase
 from .board import Board
 from .lens import Lens, Pose, relative, rotation
 from .scene import Rect, Scene, box, constant, mottled, sample, textured
@@ -230,7 +230,7 @@ def simulate(out: Path, setup: Setup | None = None, boards: int = 10, seed: int 
     cap.mkdir(parents=True, exist_ok=True)
     truth.mkdir(parents=True, exist_ok=True)
     P = setup.projector
-    pats = graycode.patterns(P.width, P.height)
+    pats = graycode.patterns(P.width, P.height) | phase.patterns(P.width, P.height)
     renderer = Renderer(setup, rng)
 
     def write(dirname: str, frames: dict[str, np.ndarray]):
@@ -249,7 +249,8 @@ def simulate(out: Path, setup: Setup | None = None, boards: int = 10, seed: int 
     np.save(truth / "camera_lit.npy", lit)
     np.save(truth / "projector_points.npy", projector_points(setup, room))
 
-    poses = board_poses(setup, boards, rng)
+    # Their own random stream, so they do not change with what is rendered before them.
+    poses = board_poses(setup, boards, np.random.default_rng([seed, 1]))
     for k, pose in enumerate(poses):
         log(f"board {k + 1} / {boards}")
         write(f"board_{k:02d}", renderer.frames(Scene(setup.room + [board_rect(setup, pose)]), pats))

@@ -1,6 +1,7 @@
-"""What a viewer in the simulated room sees: a test card projected as it is, and corrected with the
-scan for their eye point (warp.prewarp). Writes, into RUN/preview/: uncorrected.png, corrected.png,
-side_by_side.png, the intended picture and the frame sent to the projector."""
+"""What a viewer in the simulated room sees: a test card projected as it is, corrected with the scan
+for their eye point (warp.prewarp), and with its brightness evened out as well (warp.brightness_gain).
+Writes, into RUN/preview/: uncorrected.png, corrected_shape.png, corrected.png, side_by_side.png, the
+intended picture and the frame sent to the projector."""
 
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ import numpy as np
 from . import simulate as sim
 from .lens import Lens, Pose
 from .scene import Scene
-from .warp import prewarp
+from .warp import brightness_gain, prewarp
 
 
 def test_card(w: int, h: int) -> np.ndarray:
@@ -82,7 +83,9 @@ def preview(run: Path, log=print) -> Path:
 
     # Where the viewer stands, in the camera's frame (what the user tells the system).
     eye_cam = Pose(cam_pose.R.T @ eye.R, cam_pose.to_device(eye.t))
-    corrected = prewarp(pmap, view, eye_cam, card)
+    shape_only = prewarp(pmap, view, eye_cam, card)
+    gain = brightness_gain(np.load(run / "scan" / "projector_response.npy"))
+    corrected = prewarp(pmap, view, eye_cam, card, gain)
     plain = cv2.resize(card, (setup.projector.width, setup.projector.height), interpolation=cv2.INTER_AREA)
 
     # The viewer's eye: a noiseless camera a little wider than the view.
@@ -100,15 +103,16 @@ def preview(run: Path, log=print) -> Path:
 
     out = run / "preview"
     out.mkdir(exist_ok=True)
-    a, b = look(plain), look(corrected)
-    for img, label in ((a, "uncorrected: the projector shows the picture as it is"),
-                       (b, "corrected: pre-warped with the scan for this eye point")):
-        cv2.putText(img, label, (24, 50), cv2.FONT_HERSHEY_SIMPLEX, 1.1, (255, 255, 255), 2, cv2.LINE_AA)
-    cv2.imwrite(str(out / "uncorrected.png"), a)
-    cv2.imwrite(str(out / "corrected.png"), b)
-    both = np.hstack([a, np.full((a.shape[0], 16, 3), 255, np.uint8), b])
+    views = [(look(plain), "uncorrected.png", "as it is"),
+             (look(shape_only), "corrected_shape.png", "shape corrected for this eye point"),
+             (look(corrected), "corrected.png", "shape and brightness corrected")]
+    for img, name, label in views:
+        cv2.putText(img, label, (24, 56), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (255, 255, 255), 3, cv2.LINE_AA)
+        cv2.imwrite(str(out / name), img)
+    gap = np.full((views[0][0].shape[0], 16, 3), 255, np.uint8)
+    row = np.hstack([views[0][0], gap, views[1][0], gap, views[2][0]])
     cv2.imwrite(str(out / "side_by_side.png"),
-                cv2.resize(both, (both.shape[1] * 3 // 4, both.shape[0] * 3 // 4), interpolation=cv2.INTER_AREA))
+                cv2.resize(row, (row.shape[1] // 2, row.shape[0] // 2), interpolation=cv2.INTER_AREA))
     cv2.imwrite(str(out / "picture.png"), card)
     cv2.imwrite(str(out / "projector_frame.png"), corrected)
     log(f"viewer at {np.round(eye.t, 2).tolist()} m, a {fov:.0f} degree view -> {out}")

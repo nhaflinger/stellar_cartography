@@ -11,7 +11,7 @@ from sc_room import simulate as sim
 def test_scan_recovers_the_room(tmp_path):
     setup = sim.default_setup(camera_size=(1280, 720), projector_size=(640, 360))
     setup.optics.supersample = 1
-    sim.simulate(tmp_path, setup, boards=8, log=lambda *a: None)
+    sim.simulate(tmp_path, setup, boards=12, log=lambda *a: None)
     c = cal.calibrate(tmp_path / "captures", log=lambda *a: None)
     s = rc.scan(cal.load_sequence(tmp_path / "captures" / "room"), c, log=lambda *a: None)
     out = tmp_path / "scan"

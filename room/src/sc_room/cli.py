@@ -2,7 +2,7 @@
 
   sc-room simulate RUN     synthetic captures (RUN/captures) and their truth (RUN/truth)
   sc-room calibrate RUN    the camera-projector pair from the board views -> RUN/scan/calibration.json
-  sc-room scan RUN         the room's shape -> RUN/scan/{camera_points,projector_map}.npy, room.ply
+  sc-room scan RUN         the room's shape and brightness -> RUN/scan/{camera_points,projector_map,projector_response}.npy, room.ply
   sc-room evaluate RUN     compares the calibration and scan with RUN/truth
   sc-room preview RUN      a viewer's view of a test card, projected as it is and corrected (RUN/preview)
   sc-room demo RUN         simulate, calibrate, scan, evaluate and preview
@@ -50,6 +50,7 @@ def cmd_scan(a) -> None:
     s = rc.scan(cal.load_sequence(Path(a.run) / "captures" / "room"), c)
     np.save(out / "camera_points.npy", s.camera_points)
     np.save(out / "projector_map.npy", s.projector_map)
+    np.save(out / "projector_response.npy", s.projector_response)
     (out / "scan.json").write_text(json.dumps(s.stats, indent=2))
     rc.write_ply(out / "room.ply", s.projector_map)
     print(f"-> {out}")
@@ -75,7 +76,7 @@ def main(argv=None) -> None:
         if name in ("simulate", "demo"):
             s.add_argument("--camera", default="1920x1080", help="camera resolution (default 1920x1080)")
             s.add_argument("--projector", default="1920x1080", help="projector resolution (default 1920x1080)")
-            s.add_argument("--boards", type=int, default=10, help="board poses (default 10)")
+            s.add_argument("--boards", type=int, default=20, help="board poses (default 20)")
             s.add_argument("--seed", type=int, default=0)
     a = p.parse_args(argv)
     steps = {"simulate": [cmd_simulate], "calibrate": [cmd_calibrate], "scan": [cmd_scan], "evaluate": [cmd_evaluate],

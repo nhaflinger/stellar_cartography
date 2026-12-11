@@ -18,10 +18,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import graycode
+from . import graycode, phase
 from .board import Board
 from .lens import Lens
-from .refine import refine
 
 
 def load_sequence(directory: Path) -> dict[str, np.ndarray]:
@@ -107,9 +106,7 @@ def calibrate(captures: Path, log=print) -> Calibration:
         if len(ids) < 12:
             log(f"{d.name}: board not found ({len(ids)} corners), skipped")
             continue
-        col, row, valid = graycode.decode(frames, pw, ph)
-        col, row = refine(col, valid), refine(row, valid)  # sub-pixel codes
-        valid &= np.isfinite(col) & np.isfinite(row)
+        col, row, valid, _ = phase.positions(frames, pw, ph)  # sub-pixel projector positions
         # A corner's window: most of a square around it (the squares' size in the image, from the
         # spacing of neighbouring corners).
         spacing = np.median(np.sort(np.linalg.norm(pts[:, None] - pts[None], axis=2), axis=1)[:, 1])

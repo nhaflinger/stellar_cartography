@@ -16,11 +16,13 @@ from .lens import Lens, Pose
 from .scene import sample
 
 
-def prewarp(projector_map: np.ndarray, view: Lens, eye: Pose, picture: np.ndarray) -> np.ndarray:
+def prewarp(projector_map: np.ndarray, view: Lens, eye: Pose, picture: np.ndarray,
+            gain: np.ndarray | None = None) -> np.ndarray:
     """The projector image (Hp x Wp x C, as picture's dtype) for picture (H x W x C, the view's size).
 
     projector_map: per projector pixel, the 3D point its light lands on, in the camera's frame (NaN:
-    unknown: gaps of a few pixels are filled, larger ones stay black). eye: the view's pose in the camera's frame."""
+    unknown: gaps of a few pixels are filled, larger ones stay black). eye: the view's pose in the camera's frame.
+    gain (Hp x Wp, optional): brightness_gain's, applied to the projector's light (taken as linear)."""
     hp, wp = projector_map.shape[:2]
     X = fill_gaps(projector_map).reshape(-1, 3).astype(np.float64)
     known = np.all(np.isfinite(X), axis=1)
@@ -33,6 +35,8 @@ def prewarp(projector_map: np.ndarray, view: Lens, eye: Pose, picture: np.ndarra
     out = np.zeros((hp * wp, chans), np.float32)
     vals = sample(img, uv[:, 0], uv[:, 1])
     out[known] = vals.reshape(len(vals), chans)
+    if gain is not None:
+        out *= np.nan_to_num(gain, nan=1.0).reshape(-1, 1)
     return np.clip(np.round(out), 0, 255).astype(picture.dtype).reshape(hp, wp, *picture.shape[2:])
 
 
@@ -51,3 +55,19 @@ def fill_gaps(projector_map: np.ndarray, iterations: int = 4) -> np.ndarray:
         v[grow] = s[grow] / c[grow, None]
         m[grow] = 1
     return np.where(m[..., None] > 0, v, np.nan)
+
+
+def brightness_gain(response: np.ndarray, percentile: float = 10.0) -> np.ndarray:
+    """Per projector pixel, the factor (0..1) that evens out how bright its light looks where it lands
+    (the scan's projector_response): surfaces that catch the light at a shallow angle, lie farther, or
+    are darker look dimmer, so the rest is dimmed to match. A projector can only dim, so everything is
+    brought down to the response at percentile (of the pixels where it is known); the dimmest few per
+    cent stay a little dim rather than darken the whole picture.
+
+    It assumes the projector's light is linear in the frame's values; a real projector's response
+    (its gamma) is to be measured and applied around this."""
+    known = np.isfinite(response) & (response > 0)
+    target = np.percentile(response[known], percentile)
+    gain = np.ones_like(response, dtype=np.float32)
+    gain[known] = np.minimum(target / response[known], 1.0)
+    return gain
