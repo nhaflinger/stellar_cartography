@@ -2,9 +2,10 @@
 
 A real-time 3D star map in the spirit of the stellar cartography room from *Star Trek Generations*, built on real astrometric catalogs.
 
-The project has two parts:
+The project has three parts:
 - **`pipeline/`** (Python): fetches star catalogs and turns them into engine-ready data. Hipparcos/HYG and Gaia DR3 work now; Gaia DR4's two billion stars are built into a star tree that the engine will stream.
-- **Engine** (C++): runs on macOS (Metal) and Linux (Vulkan), behind one abstract GPU backend. Projecting it onto the walls of a room is planned, not yet built.
+- **Engine** (C++): runs on macOS (Metal) and Linux (Vulkan), behind one abstract GPU backend.
+- **`room/`** (Python): scans a room with one projector and one camera, so the engine can be projected onto its walls (in the manner of Microsoft's RoomAlive). Scanning, calibration and the correction for a viewer work on synthetic captures; the real capture and the engine's side come next.
 
 ## Pipeline quick start
 
@@ -45,6 +46,24 @@ Options:
 - `--refetch` downloads everything again.
 
 The CDS services have mirrors: when Strasbourg is down, the Harvard (CfA) mirrors are used automatically.
+
+## Projection room (`room/`)
+
+```sh
+cd room
+uv sync
+uv run sc-room demo      # simulate, calibrate, scan, check and preview, in ../data/room/synthetic (about 4 min)
+uv run pytest
+```
+
+The rig is a projector and a camera fixed to one bar (about 25 cm apart). The projector shows Gray-code patterns (each projector column and row numbered in binary, one bit per pattern, each with its inverse); the camera's pictures of them tell, for every camera pixel, which projector pixel lit it.
+
+- **Calibration** (once per rig, `sc-room calibrate`): a ChArUco board (a chessboard with ArUco markers, printed on a rigid board) held in about ten poses in front of the rig, each scanned with the full pattern sequence. The camera finds the board's corners; a homography fitted to the decoded pixels around each corner carries it into the projector's image (Moreno & Taubin 2012). OpenCV then calibrates both lenses and the pair's relative pose.
+- **Scan** (`sc-room scan`): the room under the same patterns. The codes are refined to a fraction of a pixel by averaging neighbours that agree; each camera pixel's ray is intersected with its projector pixel's ray; points off their neighbours' depth are dropped. The result is one 3D point per projector pixel (`projector_map.npy`, in the camera's frame, metres), what the projection needs, resampled by a Gaussian-weighted mean that fills the gaps between samples and leaves depth edges out; also `room.ply`, a mesh for viewing.
+- **Correction** (`warp.py`): the projector frame that looks right from a viewer's eye. Each projector pixel's 3D point, seen from the eye, falls in some direction; the intended picture's pixel in that direction is what the projector pixel shows. The engine will do this on the GPU every frame; `sc-room preview` shows it in the simulator: a test card seen by a viewer in the room, projected as it is and corrected (`preview/side_by_side.png`). The correction is right from that one eye point; the parts of the room catching the light at a shallow angle (the ceiling) still look dimmer.
+- **Simulator** (`sc-room simulate`): a virtual living room (5 × 4 × 2.6 m, some furniture), a 1080p projector (throw ratio 1.3, the usual offset lens) and a wide webcam (85°, barrel distortion), on the same bar. It renders what the camera would capture: albedo times the room's light plus the projector's (inverse square, angle of incidence, shadows), projector focus blur and black level, the sensor's blur, photon and read noise, 2 × 2 samples per pixel, 8-bit. It writes the captures in the layout the real rig will (`captures/rig.json`, `captures/room/`, `captures/board_NN/`, one PNG per pattern) and the true answers (`truth/`). `sc-room evaluate` compares.
+
+On the default synthetic rig (1080p camera): lenses within 0.05 % in focal length, the projector's position relative to the camera within 1 mm and 0.1°, and the room (3 to 5.5 m away) within 7 mm (median), 19 mm for 95 % of the projector's pixels, 99 % of which are mapped. At 4 m a projector pixel spans about 2.5 cm of depth for a 25 cm baseline, so the precision is set by how finely the codes are read.
 
 ## Engine quick start (macOS)
 
