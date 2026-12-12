@@ -4,7 +4,7 @@
   sc-room calibrate RUN    the camera-projector pair from the board views -> RUN/scan/calibration.json
   sc-room scan RUN         the room's shape and brightness -> RUN/scan/{camera_points,projector_map,projector_response}.npy, room.ply
   sc-room evaluate RUN     compares the calibration and scan with RUN/truth
-  sc-room preview RUN      a viewer's view of a test card, projected as it is and corrected (RUN/preview)
+  sc-room preview RUN      a viewer's view of a test card, as it is and corrected (RUN/preview)
   sc-room demo RUN         simulate, calibrate, scan, evaluate and preview
 """
 

@@ -84,8 +84,9 @@ def preview(run: Path, log=print) -> Path:
     # Where the viewer stands, in the camera's frame (what the user tells the system).
     eye_cam = Pose(cam_pose.R.T @ eye.R, cam_pose.to_device(eye.t))
     shape_only = prewarp(pmap, view, eye_cam, card)
-    gain = brightness_gain(np.load(run / "scan" / "projector_response.npy"))
-    corrected = prewarp(pmap, view, eye_cam, card, gain)
+    response = np.load(run / "scan" / "projector_response.npy")
+    corrected = prewarp(pmap, view, eye_cam, card, brightness_gain(response))
+    partly = prewarp(pmap, view, eye_cam, card, brightness_gain(response, percentile=25))
     plain = cv2.resize(card, (setup.projector.width, setup.projector.height), interpolation=cv2.INTER_AREA)
 
     # The viewer's eye: a noiseless camera a little wider than the view.
@@ -98,21 +99,37 @@ def preview(run: Path, log=print) -> Path:
     r = sim.Renderer(seen, np.random.default_rng(0))
     room = Scene(setup.room)
 
-    def look(img):
+    def render(img):
         return np.dstack([r.frames(room, {"c": np.ascontiguousarray(img[..., k])})["c"] for k in range(3)])
+
+    # The eye adapts to the brightest things in view: a picture dimmed all over by the brightness
+    # correction looks about as bright as the uncorrected one, a few seconds later in a dark room. So
+    # each view is scaled to the uncorrected one's highlights (99.5th percentile), by at most 2x.
+    reference = render(plain)
+
+    def look(img):
+        v = render(img).astype(np.float32)
+        scale = np.clip(np.percentile(reference, 99.5) / max(np.percentile(v, 99.5), 1.0), 1.0, 2.0)
+        return np.clip(np.round(v * scale), 0, 255).astype(np.uint8)
 
     out = run / "preview"
     out.mkdir(exist_ok=True)
-    views = [(look(plain), "uncorrected.png", "as it is"),
+    views = [(reference, "uncorrected.png", "as it is"),
              (look(shape_only), "corrected_shape.png", "shape corrected for this eye point"),
-             (look(corrected), "corrected.png", "shape and brightness corrected")]
+             (look(corrected), "corrected.png", "shape and brightness corrected"),
+             (look(partly), "corrected_partly.png", "dimmest quarter left a little dim")]
     for img, name, label in views:
         cv2.putText(img, label, (24, 56), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (255, 255, 255), 3, cv2.LINE_AA)
         cv2.imwrite(str(out / name), img)
-    gap = np.full((views[0][0].shape[0], 16, 3), 255, np.uint8)
-    row = np.hstack([views[0][0], gap, views[1][0], gap, views[2][0]])
-    cv2.imwrite(str(out / "side_by_side.png"),
-                cv2.resize(row, (row.shape[1] // 2, row.shape[0] // 2), interpolation=cv2.INTER_AREA))
+
+    def strip(imgs, name):
+        gap = np.full((imgs[0].shape[0], 16, 3), 255, np.uint8)
+        row = np.hstack([x for img in imgs for x in (img, gap)][:-1])
+        cv2.imwrite(str(out / name), cv2.resize(row, (row.shape[1] // 2, row.shape[0] // 2), interpolation=cv2.INTER_AREA))
+
+    strip([v[0] for v in views[:3]], "side_by_side.png")
+    # No brightness correction, the default (even everywhere), and with the dimmest quarter left a little dim.
+    strip([v[0] for v in views[1:]], "brightness.png")
     cv2.imwrite(str(out / "picture.png"), card)
     cv2.imwrite(str(out / "projector_frame.png"), corrected)
     log(f"viewer at {np.round(eye.t, 2).tolist()} m, a {fov:.0f} degree view -> {out}")
