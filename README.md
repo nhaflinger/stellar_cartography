@@ -65,6 +65,8 @@ The rig is a projector and a camera fixed to one bar (about 25 cm apart). The pr
 
 On the default synthetic rig (1080p camera, 20 board poses): lenses within 0.1 % in focal length, the projector's position relative to the camera within 0.5 mm and 0.04°, and the room (3 to 5.5 m away) within 4.8 mm (median), 11 mm for 95 % of the projector's pixels, 99.8 % of which are mapped. At 4 m a projector pixel spans about 2.5 cm of depth for a 25 cm baseline. With the true calibration the scan alone is within 1.5 mm, so the calibration now sets the precision: more board poses, and tilted ones, are what improve it.
 
+With a 4K projector (`--projector 3840x2160`): a 4K camera (`--camera 3840x2160`) gives the room within 1.9 mm (median), 4.4 mm for 95 % of pixels, and the pair's rotation within 0.006°; a 1080p camera still maps 99.8 % of the projector's pixels, within 7.7 mm, as its pixels span several of the projector's. The 4K simulation needs about 25 minutes of CPU, 4 GB of memory and 5.7 GB of disk.
+
 ## Engine quick start (macOS)
 
 ```sh
